@@ -57,7 +57,10 @@ Get-Content -LiteralPath 'audit-output\YOUR_RUN\progress.log' -Tail 20 -Wait
 
 ## Setup
 
-From the repository root, using Python 3.10+ and Node 22.13+:
+Use a Git checkout for the research scripts, tests and configuration examples.
+Create the project environment as described in the
+[development setup](../README.md#develop-and-package), then run from the
+repository root:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-comparison.txt

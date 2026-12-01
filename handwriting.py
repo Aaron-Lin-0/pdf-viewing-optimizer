@@ -27,7 +27,7 @@ class NoSupportedHandwriting(ValueError):
     """The exact inlining pass found no applicable Form containers."""
 
 
-def _inline_leaf(form):
+def _inline_leaf(form, *, _rust=None):
     if form.get('/Subtype') != '/Form' or list(form['/Matrix'] if '/Matrix' in form else [1, 0, 0, 1, 0, 0]) != [1, 0, 0, 1, 0, 0]:
         return None
     if set(form) - {'/BBox', '/Filter', '/FormType', '/Matrix', '/Resources', '/Subtype', '/Type'}:
@@ -44,13 +44,14 @@ def _inline_leaf(form):
     if not data.startswith(HEADER):
         return None
     body = data[len(HEADER):]
-    start = RUN_START.match(body)
-    if start is None:
-        return None
-    pattern = GROUP if start[1] == b'\n' else SEGMENT
-    runs = list(pattern.finditer(body))
-    if not runs or b''.join(run[0] for run in runs) != body:
-        return None
+    if _rust is None or _rust.ink_digest(body) is None:
+        start = RUN_START.match(body)
+        if start is None:
+            return None
+        pattern = GROUP if start[1] == b'\n' else SEGMENT
+        runs = list(pattern.finditer(body))
+        if not runs or b''.join(run[0] for run in runs) != body:
+            return None
     bbox = form['/BBox'] if '/BBox' in form else None
     if bbox is None or len(bbox) != 4 or bbox[0] > bbox[2] or bbox[1] > bbox[3]:
         return None
@@ -60,10 +61,40 @@ def _inline_leaf(form):
     return body, clip, states.raw_get('/GS')
 
 
-def inline_handwriting(writer):
-    forms = parents = 0
+def annotation_appearance_forms(writer):
+    """Protect AP Form call graphs without walking unrelated fonts and pen states."""
+    pending = [ref.get_object().raw_get('/AP') for page in writer.pages
+               for ref in (page['/Annots'] if '/Annots' in page else []) if '/AP' in ref.get_object()]
+    seen, forms, visits = set(), set(), 0
+    while pending:
+        visits += 1
+        if visits > MAX_PROTECTION_VISITS:
+            raise ValueError('Annotation appearance inventory exceeded its reference/value visit bound.')
+        value = pending.pop()
+        if isinstance(value, IndirectObject):value = value.get_object()
+        if isinstance(value, IndirectObject):
+            raise ValueError('Annotation appearance inventory cannot resolve a reference.')
+        if not isinstance(value, (dict,list)) or id(value) in seen:continue
+        seen.add(id(value))
+        if len(seen) > MAX_PROTECTED_RESOURCE_NODES:
+            raise ValueError('Annotation appearance inventory exceeded its structural-node bound.')
+        if isinstance(value, StreamObject):
+            if value.get('/Subtype') != '/Form':continue
+            forms.add(id(value))
+            resources = value.get('/Resources', DictionaryObject()).get_object()
+            xobjects = resources.get('/XObject', DictionaryObject()).get_object()
+            pending.extend(xobjects.values())
+        else:
+            # /AP may contain a state dictionary before reaching a Form stream.
+            pending.extend(value.values() if isinstance(value,dict) else value)
+    return forms
+
+
+def _inline_plans(objects, excluded_forms, *, _rust=None):
     cache = {}
-    for parent in list(writer._objects):
+    for parent in objects:
+        if id(parent) in excluded_forms:
+            continue
         if not isinstance(parent, StreamObject) or parent.get('/Subtype') != '/Form' or '/Group' in parent:
             continue
         # pypdf can rewrite encoded streams in place only with a single Flate filter.
@@ -74,10 +105,12 @@ def inline_handwriting(writer):
         if not xobjects:
             continue
         data = parent.get_data()
-        calls = list(FORM_CALL.finditer(data))
-        # shortcut: only BOOX containers consisting entirely of isolated Form calls are supported.
-        if not calls or b''.join(c[0] for c in calls) != data:
-            continue
+        calls = _rust.form_calls(data) if _rust is not None else None
+        if calls is None:
+            calls = list(FORM_CALL.finditer(data))
+            # shortcut: only BOOX containers consisting entirely of isolated Form calls are supported.
+            if not calls or b''.join(c[0] for c in calls) != data:
+                continue
         leaves = []
         for call in calls:
             form = xobjects.get('/' + call[2].decode())
@@ -85,11 +118,23 @@ def inline_handwriting(writer):
                 leaves.append(None)
                 continue
             form = form.get_object()
+            if id(form) in excluded_forms:
+                leaves.append(None)
+                continue
             if id(form) not in cache:
-                cache[id(form)] = _inline_leaf(form)
+                cache[id(form)] = _inline_leaf(form, _rust=_rust)
             leaves.append(cache[id(form)])
-        if not any(leaf is not None for leaf in leaves):
-            continue
+        if any(leaf is not None for leaf in leaves):
+            yield parent, resources, xobjects, calls, leaves
+
+
+def has_supported_inlining(objects):
+    return next(_inline_plans(objects, ()), None) is not None
+
+
+def inline_handwriting(writer, *, excluded_forms=(), _rust=None):
+    forms = parents = 0
+    for parent, resources, xobjects, calls, leaves in _inline_plans(list(writer._objects), excluded_forms, _rust=_rust):
         new_resources = DictionaryObject(resources)
         states = DictionaryObject(resources.get('/ExtGState', DictionaryObject()).get_object())
         pen_name = '/InlinePen'
@@ -353,7 +398,7 @@ def batching_contexts(writer):
                 walk(value,child,defaults,{'annotation appearance'},set())
             elif isinstance(value,dict):
                 for item in value.values():appearance(item,seen)
-        for ref in page.get('/Annots',[]):
+        for ref in (page['/Annots'] if '/Annots' in page else []):
             annot=ref.get_object()
             if '/AP' in annot:appearance(annot['/AP'],set())
     return reasons

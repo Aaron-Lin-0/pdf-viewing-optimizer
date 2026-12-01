@@ -1,9 +1,11 @@
 """Build, verify and benchmark optional vector viewing copies."""
 import gc
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from functools import partial
 import hashlib
 import importlib.metadata
 import json
+import logging
 import os
 import re
 from pathlib import Path
@@ -11,6 +13,7 @@ import shutil
 import statistics
 import subprocess
 import time
+from threading import get_ident
 import sys
 import multiprocessing
 from PIL import ImageChops, ImageFilter, ImageStat
@@ -95,13 +98,17 @@ def verification_resources(requested=None):
 
 
 class VerificationSession:
-    def __init__(self, source, directory, workers, budget=None, revision_evidence=None):
-        from verification_worker import compare_page, render_source
+    def __init__(self, source, directory, workers, budget=None, revision_evidence=None, *, paired=False, source_reader=None,
+                 _rust=None):
+        from verification_worker import compare_page, compare_paired_page, render_source
         self.source = Path(source).absolute();self.directory = filesystem_path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
-        self.reader = reader_for(self.source);self.budget = budget
+        self._owns_reader = source_reader is None
+        self.reader = reader_for(self.source) if self._owns_reader else source_reader;self.budget = budget
         self._render_source = render_source;self._compare_page = compare_page
+        self._compare_paired_page = compare_paired_page if paired else None
         self.revision_evidence = revision_evidence
+        self._rust = _rust
         self.pool = ProcessPoolExecutor(max_workers=workers,
                                         mp_context=multiprocessing.get_context('spawn'))
         self.signatures = {};self.stats = {'source_renders_created': 0,
@@ -114,7 +121,7 @@ class VerificationSession:
         if key in self.signatures:
             self.stats['source_signatures_reused'] += 1
             return self.signatures[key]
-        value = page_signature(self.reader, index, normalization)
+        value = page_signature(self.reader, index, normalization, _rust=self._rust)
         self.signatures[key] = value;self.stats['source_signatures_created'] += 1
         return value
 
@@ -129,22 +136,32 @@ class VerificationSession:
                 not allow_edges and scale == 2 and crop is None and not print_mode):
             reused = self.revision_evidence[1].intersection(pages)
             pages = [index for index in pages if index not in reused]
-        source_paths = [self._source_path(index, scale, crop, print_mode) for index in pages]
-        missing = [(index, path) for index, path in zip(pages, source_paths) if not path.exists()]
-        futures = [self.pool.submit(self._render_source,
-                   (str(self.source), index, str(path), scale, crop, print_mode))
-                   for index, path in missing]
         try:
-            for future in futures:
-                future.result(timeout=self.budget.timeout(300) if self.budget else 300)
-                self.stats['source_renders_created'] += 1
-                if self.budget:self.budget.check('source rendering reuse', (self.directory,))
-            self.stats['source_renders_reused'] += len(pages) - len(missing)
-            tasks = [(str(path), str(candidate), index, allow_edges, scale, crop, print_mode)
-                     for index, path in zip(pages, source_paths)]
-            results = [self.pool.submit(self._compare_page, task) for task in tasks]
-            ordered = [future.result(timeout=self.budget.timeout(300) if self.budget else 300)
-                       for future in results]
+            if self._compare_paired_page is not None:
+                # Direct compares one candidate; it can render both strips without saving PNGs.
+                results = [self.pool.submit(self._compare_paired_page,
+                           (str(self.source), str(candidate), index, allow_edges, scale, crop, print_mode))
+                           for index in pages]
+            else:
+                source_paths = [self._source_path(index, scale, crop, print_mode) for index in pages]
+                missing = [(index, path) for index, path in zip(pages, source_paths) if not path.exists()]
+                futures = [self.pool.submit(self._render_source,
+                           (str(self.source), index, str(path), scale, crop, print_mode))
+                           for index, path in missing]
+                for future in futures:
+                    future.result(timeout=self.budget.timeout(300) if self.budget else 300)
+                    self.stats['source_renders_created'] += 1
+                    if self.budget:self.budget.check('source rendering reuse', (self.directory,))
+                self.stats['source_renders_reused'] += len(pages) - len(missing)
+                results = [self.pool.submit(self._compare_page,
+                           (str(path), str(candidate), index, allow_edges, scale, crop, print_mode))
+                           for index, path in zip(pages, source_paths)]
+            ordered = []
+            for future in results:
+                ordered.append(future.result(timeout=self.budget.timeout(300) if self.budget else 300))
+                if self._compare_paired_page is not None:
+                    self.stats['source_renders_created'] += 1
+                    if self.budget:self.budget.check('paired page verification', (self.directory,))
             if len(ordered) != len(pages) or [row.get('page') for row in ordered] != [i + 1 for i in pages]:
                 raise ValueError('Verification worker returned missing or unordered page evidence.')
             if not reused:
@@ -165,7 +182,7 @@ class VerificationSession:
                     if process.is_alive():process.terminate()
             pool.shutdown(wait=True, cancel_futures=True)
         stream=getattr(getattr(self,'reader',None),'stream',None)
-        if stream and hasattr(stream,'close'):stream.close()
+        if stream and self._owns_reader and hasattr(stream,'close'):stream.close()
         self.reader = None
         gc.collect()
 
@@ -205,15 +222,29 @@ def detail_crop(source,pages):
     return best[1],best[2]
 
 
-def verify_candidate(source,candidate,manifest,allow_edges=False,full=True,session=None):
-    before,after=(session.reader if session else reader_for(source)),reader_for(candidate)
-    if before.is_encrypted or len(before.pages)!=len(after.pages):raise ValueError('Protection/page count changed.')
+def verify_candidate(source,candidate,manifest,allow_edges=False,full=True,session=None,*,_source_reader=None,
+                     _saved_reader=None,_release_structural_readers=None,_rust=None):
+    if allow_edges and (manifest.get('ink_runs') or manifest.get('kind') == 'direct-static'):
+        raise ValueError('Static handwriting requires exact appearance checks.')
+    before=session.reader if session else reader_for(source)
+    after=reader_for(candidate) if _saved_reader is None else _saved_reader
+    if before.is_encrypted:raise ValueError('Protection/page count changed.')
+    page_count=len(before.pages)
+    if page_count!=len(after.pages):raise ValueError('Protection/page count changed.')
     excluded={int(k):v for k,v in manifest.get('converted',{}).items()}
-    if navigation_fingerprint(before,excluded)!=navigation_fingerprint(after):
+    run_source, run_output = {}, {}
+    if manifest.get('ink_runs'):
+        from annotation_ink import verify_ink_runs
+        from lossless_verify import strict_parsing, strict_reader
+        with strict_parsing(), (_source_reader or strict_reader)(source) as original, strict_reader(candidate) as saved:
+            run_source, run_output = verify_ink_runs(original, saved, manifest)
+    fingerprint = navigation_fingerprint if _rust is None else partial(navigation_fingerprint, _graph_type=_rust.graph)
+    signature = page_signature if _rust is None else partial(page_signature, _rust=_rust)
+    if fingerprint(before,run_source or excluded)!=fingerprint(after,run_output):
         raise ValueError('Navigation, retained annotations or catalog data changed; candidate rejected.')
     if manifest.get('consolidated'):verify_consolidated(after,manifest)
     else:verify_flattened(after,manifest.get('evidence',[]))
-    pages=list(range(len(before.pages))) if full else sorted(set([0,min(6,len(before.pages)-1),min(28,len(before.pages)-1)]))
+    pages=list(range(page_count)) if full else sorted({0,min(6,page_count-1),min(28,page_count-1)})
     exact=True;deltas=[]
     for index in pages:
         a,b=before.pages[index],after.pages[index]
@@ -227,27 +258,35 @@ def verify_candidate(source,candidate,manifest,allow_edges=False,full=True,sessi
                 raise ValueError('Original page commands changed during annotation conversion.')
             names=[e['target'] for e in manifest['evidence'] if e['page']==index]
             if manifest.get('consolidated'):names.extend(c['name'] for c in manifest['consolidated'] if c['page']==index)
-            old_sig=session.signature(index) if session else page_signature(before,index)
-            new_sig=page_signature(after,index,excluded_names=names)
+            old_sig=session.signature(index) if session else signature(before,index)
+            new_sig=signature(after,index,excluded_names=names)
             if old_sig[1:]!=new_sig[1:]:raise ValueError('Original drawing/text/image resources changed.')
         else:
-            old_sig=session.signature(index,allow_edges) if session else page_signature(before,index,allow_edges)
-            if old_sig!=page_signature(after,index,allow_edges):
+            old_sig=session.signature(index,allow_edges) if session else signature(before,index,allow_edges)
+            if old_sig!=signature(after,index,allow_edges):
                 raise ValueError(f'Page {index+1}: saved handwriting/resource geometry changed.')
         if not session:
             delta=page_delta(source,candidate,index,allow_edges)
             exact &= delta['exact'];deltas.append({'page':index+1,**delta})
-        if not session:print(f'Verified vector content/navigation/appearance: {index+1}/{len(before.pages)}',flush=True)
+        if not session:print(f'Verified vector content/navigation/appearance: {index+1}/{page_count}',flush=True)
+    missing=getattr(before,'missing_optional_content',[])
     if session:
+        if _release_structural_readers is not None:
+            _release_structural_readers()
+            gc.collect()
         deltas=session.compare(candidate,pages,allow_edges)
         exact=all(delta['exact'] for delta in deltas)
         for index in pages:
-            print(f'Verified vector content/navigation/appearance: {index+1}/{len(before.pages)}',flush=True)
-    missing=before.missing_optional_content
+            print(f'Verified vector content/navigation/appearance: {index+1}/{page_count}',flush=True)
     if not session:del before
     del after;gc.collect()
-    return {'exact':exact,'pages':deltas,'normalized_missing_OC':missing,'full':full,
-            'checks':{'navigation':True,'ordered_geometry_and_resources':True,'pdfium_144_dpi':True}}
+    result = {'exact':exact,'pages':deltas,'normalized_missing_OC':missing,'full':full,
+              'checks':{'navigation':True,'ordered_geometry_and_resources':True,'pdfium_144_dpi':True}}
+    if manifest.get('kind') == 'direct-static':
+        result['checks']['source_bound_static_runs'] = True
+        result['static_ink'] = {'converted_strokes': manifest['count'], 'runs': len(manifest['ink_runs']),
+                                'retained_barriers': len(manifest['barriers'])}
+    return result
 
 
 def runtime_node():
@@ -357,11 +396,20 @@ def verify_pdfjs_page(source,candidate,page,allow_edges=False,budget=None,node=N
     if allow_edges:command.append('edges')
     child=_run(command,300,budget,f'PDF.js page {page} acceptance',capture_output=True,text=True,
                creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-    if child.returncode:raise ValueError(f'PDF.js page {page} changed: '+child.stdout[-500:]+child.stderr[-500:])
+    if child.returncode:
+        rows=child.stdout.strip().splitlines()
+        try:row=json.loads(rows[-1]) if rows else {}
+        except ValueError:row={}
+        if (child.returncode==1 and isinstance(row,dict) and row.get('page')==page and
+                row.get('ok') is False and row.get('exact') is False and not row.get('error') and
+                not child.stderr.strip()):
+            raise verification_worker.AppearanceMismatch(f'PDF.js page {page} changed: '+rows[-1])
+        raise ValueError(f'PDF.js page {page} changed: '+child.stdout[-500:]+child.stderr[-500:])
     return json.loads(child.stdout.strip().splitlines()[-1])
 
 
-def verify_pdfjs(source,candidate,count,allow_edges=False,budget=None,node=None,workers=None,total_pages=None):
+def verify_pdfjs(source,candidate,count,allow_edges=False,budget=None,node=None,workers=None,total_pages=None,*,
+                 collect_mismatches=False,_batched_gc=False):
     if isinstance(count, int):
         page_numbers = list(range(1, count + 1))
         display_total = total_pages or count
@@ -392,14 +440,17 @@ def verify_pdfjs(source,candidate,count,allow_edges=False,budget=None,node=None,
             if 'page' in row:rows.append(row)
         if len(rows)!=len(pages):raise ValueError('PDF.js verification worker returned a missing result.')
         for row in rows:
-            if row.get('error') or not row.get('ok'):
-                raise ValueError(f"PDF.js page {row.get('page')} changed: {row.get('error','appearance guard failed')}")
+            if row.get('error') or type(row.get('ok')) is not bool:
+                raise ValueError(f"PDF.js page {row.get('page')} failed: {row.get('error','invalid comparison result')}")
+            if not row['ok'] and not collect_mismatches:
+                raise verification_worker.AppearanceMismatch(f"PDF.js page {row['page']} changed: appearance guard failed")
         return rows
     try:
         for _group in groups:
             command=[node or runtime_node(),*heap_args,'--expose-gc',str(Path(__file__).with_name('pdfjs_benchmark.mjs')),
                      str(source),str(candidate),'compare-worker','1404']
             if allow_edges:command.append('edges')
+            if _batched_gc:command.append('batched-gc')
             processes.append(subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                                                stderr=subprocess.PIPE,text=True,
                                                creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)))
@@ -421,7 +472,11 @@ def verify_pdfjs(source,candidate,count,allow_edges=False,budget=None,node=None,
             print('PDF.js worker exhausted memory; retrying all pages in fresh sequential processes.',flush=True)
             records=[]
             for page in page_numbers:
-                row=verify_pdfjs_page(source,candidate,page,allow_edges,budget,node)
+                try:row=verify_pdfjs_page(source,candidate,page,allow_edges,budget,node)
+                except verification_worker.AppearanceMismatch as mismatch:
+                    if not collect_mismatches:raise
+                    records.append({'page':page,'ok':False,'exact':False,'reason':str(mismatch)})
+                    continue
                 if row.get('page')!=page or row.get('error') or not row.get('ok'):
                     raise ValueError(f'PDF.js page {page} failed isolated acceptance.') from exc
                 records.append(row)
@@ -464,9 +519,8 @@ def choose_candidate(source,candidates,results):
     return min(close,key=lambda c:(not c['exact'],Path(c['path']).stat().st_size))
 
 
-def _prune_unreachable(writer):
-    """Discard unreachable graphs without serializing and parsing another root clone."""
-    pending=[writer._root_object.indirect_reference,writer._info_obj,getattr(writer,'_ID',None)]
+def _reachable_objects(writer, roots):
+    pending=list(roots)
     keep=set();seen=set()
     while pending:
         value=pending.pop()
@@ -480,22 +534,158 @@ def _prune_unreachable(writer):
             if id(value) in seen:continue
             seen.add(id(value))
             pending.extend(value.values() if isinstance(value,dict) else value)
+    return keep
+
+
+def _prune_unreachable(writer):
+    """Discard unreachable graphs without serializing and parsing another root clone."""
+    keep=_reachable_objects(writer,(writer._root_object.indirect_reference,writer._info_obj,
+                                    getattr(writer,'_ID',None)))
     for index in range(len(writer._objects)):
         if index+1 not in keep:writer._objects[index]=None
 
 
-def build_candidate(source,destination,kind):
+def _clone_for_direct(source, reader, budget):
+    from lossless_verify import MAX_OBJECTS, strict_parsing, strict_reader
+    from pdf_runtime import check_qpdf
+    from tools.normalize_boox import _verify_active_index
+
+    source_size=reader.trailer.get('/Size')
+    allocations=[]
+    thread=get_ident()
+
+    class AllocationWarning(logging.Filter):
+        def filter(self, record):
+            if record.thread!=thread or not isinstance(source_size,int):
+                return True
+            match=re.fullmatch(r'Object count (\d+) exceeds defined trailer size (\d+)',record.getMessage())
+            if not match or int(match[2])!=source_size or not 0<source_size<int(match[1])<=MAX_OBJECTS:
+                return True
+            allocations.append(int(match[1]))
+            return False
+
+    logger=logging.getLogger('pypdf._writer')
+    guard=AllocationWarning()
+    with strict_parsing():
+        logger.addFilter(guard)
+        try:writer=PdfWriter(clone_from=reader)
+        finally:logger.removeFilter(guard)
+    if not allocations:
+        return writer,None
+    try:
+        with reader.stream.getbuffer() as data:
+            original_hash=hashlib.sha256(data).hexdigest()
+        if filehash(source)!=original_hash:
+            raise ValueError('Source changed during Direct writer allocation.')
+        identity=qpdf_identity(budget)
+        check_qpdf(source,identity,budget)
+        with strict_parsing(),strict_reader(source) as original:
+            index=_verify_active_index(source,original,identity,budget)
+            uncompressed=(number for generation,entries in original.xref.items() for number,offset in entries.items()
+                          if offset>0 and not original.xref_free_entry.get(generation,{}).get(number,False))
+            highest=max(max(original.xref_objStm,default=0),max(uncompressed,default=0))
+            if original.trailer.get('/Size')!=source_size or highest>=source_size:
+                raise ValueError('Source trailer size does not cover its verified active index.')
+        if not max(allocations)<=len(writer._objects)<=MAX_OBJECTS or filehash(source)!=original_hash:
+            raise ValueError('Direct writer allocation or source identity changed during validation.')
+    except BaseException:
+        writer.close()
+        raise
+    return writer,{'input_sha256':original_hash,'original_trailer_size':source_size,
+                   'cloned_objects':len(writer._objects),'active_index':index}
+
+
+class NoVerifiedStaticInk(ValueError):
+    """The selective static candidate had no pages eligible for conversion."""
+
+    def __init__(self, message, screen=None):
+        super().__init__(message)
+        self.screen = screen
+
+
+def _static_page_mismatches(source, candidate, changed, budget):
+    rejected = {}
+    with verification_worker.page_comparisons(source,candidate) as compare:
+        for page in changed:
+            if budget:budget.check('static page screen',(candidate.parent,))
+            # Mirror the Direct high-resolution and print scales on changed pages.
+            try:
+                compare(page,allow_edges=False,scale=2)
+                compare(page,allow_edges=False,scale=4)
+                compare(page,allow_edges=False,scale=2,print_mode=True)
+            except verification_worker.AppearanceMismatch as mismatch:
+                rejected[page] = str(mismatch)
+    remaining = [page+1 for page in changed if page not in rejected]
+    from quick_lossless import VERIFICATION_CHUNK_SIZE
+    for start in range(0,len(remaining),VERIFICATION_CHUNK_SIZE):
+        rows = verify_pdfjs(source,candidate,remaining[start:start+VERIFICATION_CHUNK_SIZE],
+                            budget=budget,collect_mismatches=True)
+        rejected.update({row['page']-1:row.get('reason','PDF.js appearance changed.')
+                         for row in rows if not row['ok']})
+    return rejected
+
+
+def build_candidate(source,destination,kind,*,static_page_fallback=False,budget=None,_rust=None):
+    if static_page_fallback and kind != 'direct-static':
+        raise ValueError('Static page fallback requires the static ink recipe.')
     from handwriting import inline_handwriting,rewrite_handwriting,NoSupportedHandwriting
+    fingerprint = navigation_fingerprint if _rust is None else partial(navigation_fingerprint, _graph_type=_rust.graph)
+    signature = page_signature if _rust is None else partial(page_signature, _rust=_rust)
     reader=reader_for(source)
-    writer=PdfWriter(clone_from=reader)
+    if kind=='direct':
+        writer,allocation_proof=_clone_for_direct(source,reader,budget)
+    else:
+        writer=PdfWriter(clone_from=reader)
+        allocation_proof=None
+    direct=kind in {'direct','direct-static'}
+    if direct and writer._info_obj is not None:
+        # pypdf's non-incremental writer shallow-copies /Info. Use its existing
+        # source-to-writer map so aliases into the catalog retain their identity.
+        info=reader.trailer.raw_get('/Info').clone(writer)
+        writer._info_obj=info if isinstance(info,IndirectObject) else writer._add_object(info)
     original_pages=[dict(page) for page in writer.pages]
     manifest={'converted':{},'evidence':[],'count':0,'kind':kind}
+    if allocation_proof:
+        manifest['writer_allocation_proof']=allocation_proof
+    run_source, run_output = {}, {}
+    if kind == 'direct-static':
+        from annotation_ink import compact_ink_runs, verify_ink_runs
+        manifest.update(compact_ink_runs(writer,reader))
+        run_source, run_output = verify_ink_runs(reader, writer, manifest)
+        if static_page_fallback:
+            changed = sorted(run_source)
+            if not changed:
+                writer.close();reader.close()
+                raise NoVerifiedStaticInk('No eligible static handwriting runs.')
+            try:
+                with temporary_directory(prefix='static-screen-',dir=Path(destination).parent) as directory:
+                    trial = Path(directory)/'trial.pdf'
+                    # Retain the original objects until a page's fallback is decided.
+                    with trial.open('xb') as stream:writer.write(stream)
+                    if budget:budget.check('static page screen storage',(Path(directory),))
+                    rejected = _static_page_mismatches(source,trial,changed,budget)
+            except BaseException:
+                writer.close();reader.close()
+                raise
+            for page in rejected:
+                writer.pages[page][NameObject('/Annots')] = original_pages[page]['/Annots']
+            manifest['ink_runs'] = [run for run in manifest['ink_runs'] if run['page'] not in rejected]
+            manifest['count'] = sum(len(run['source_positions']) for run in manifest['ink_runs'])
+            manifest['static_page_screen'] = {
+                'screened_pages': [page+1 for page in changed],
+                'restored': [{'page':page+1,'reason':reason} for page,reason in sorted(rejected.items())],
+            }
+            if not manifest['count']:
+                writer.close();reader.close()
+                raise NoVerifiedStaticInk(f'All {len(changed)} converted pages differed during the exact screen.',
+                                          manifest['static_page_screen'])
+            run_source, run_output = verify_ink_runs(reader,writer,manifest)
     if kind in {'annotations','consolidated','combined'}:
         manifest.update(flatten_ink(writer))
         if not manifest['count']:raise ValueError('No eligible leading BOOX ink annotations.')
         if kind in {'consolidated','combined'}:consolidate_ink(writer,manifest)
         if kind=='combined':inline_handwriting(writer)
-    elif kind in {'inline','batched','direct'}:
+    elif kind in {'inline','batched','direct','direct-static'}:
         if kind=='batched':
             from handwriting import batching_contexts
             contexts=batching_contexts(writer)
@@ -510,18 +700,23 @@ def build_candidate(source,destination,kind):
             except ValueError as exc:
                 raise ValueError(str(exc)+'; '+json.dumps(manifest['batching'],sort_keys=True)) from exc
             manifest['batching'].update(changed_forms=forms,segments=segments,stroke_calls=draws)
-        if kind in {'direct','batched'}:
+        if kind in {'direct','direct-static','batched'}:
             try:
-                forms,parents=inline_handwriting(writer)
+                if kind == 'direct-static':
+                    from handwriting import annotation_appearance_forms
+                    forms,parents=inline_handwriting(writer,excluded_forms=annotation_appearance_forms(writer))
+                else:
+                    forms,parents=inline_handwriting(writer, _rust=_rust) if _rust is not None else inline_handwriting(writer)
                 manifest.update(inlined_form_calls=forms,inlined_containers=parents)
             except NoSupportedHandwriting:
                 manifest.update(inlined_form_calls=0,inlined_containers=0,
                                 inlining_skipped='No supported inlining containers; retain prior transformations, deduplication and cleanup.')
         else:inline_handwriting(writer)
-    baseline_navigation=navigation_fingerprint(reader,{int(k):v for k,v in manifest.get('converted',{}).items()})
-    if kind=='direct':_prune_unreachable(writer)
+    baseline_navigation=fingerprint(reader,run_source or {int(k):v for k,v in manifest.get('converted',{}).items()})
+    if direct:_prune_unreachable(writer)
     unmerged=Path(destination).with_suffix('.unmerged.pdf')
-    writer.write(unmerged)
+    # pypdf opens paths unbuffered and emits many small writes per object.
+    with unmerged.open('xb') as stream:writer.write(stream)
     if manifest.get('converted'):
         restored=[]
         for index in list(manifest['converted']):
@@ -538,41 +733,51 @@ def build_candidate(source,destination,kind):
             manifest['consolidated']=[e for e in manifest.get('consolidated',[]) if e['page'] not in restored]
             manifest['count']=sum(map(len,manifest['converted'].values()))
             if not manifest['count']:raise ValueError('No annotation conversion passed appearance checks.')
-            writer.write(unmerged)
-            baseline_navigation=navigation_fingerprint(reader,{int(k):v for k,v in manifest['converted'].items()})
+            with unmerged.open('wb') as stream:writer.write(stream)
+            baseline_navigation=fingerprint(reader,{int(k):v for k,v in manifest['converted'].items()})
     # Page snapshots retain their writer (and its source reader) through indirect references.
     original_pages.clear()
+    info_objects=_reachable_objects(writer,(writer._info_obj,)) if direct else set()
+    info_hashes={writer._objects[number-1].hash_value() for number in info_objects}
     writer.compress_identical_objects(remove_duplicates=True,remove_unreferenced=True)
-    if kind=='direct':_prune_unreachable(writer)
+    # The pinned writer records (canonical reference, merged references) per hash.
+    metadata_merged=any(writer._idnum_hash[digest][1] for digest in info_hashes
+                        if digest in writer._idnum_hash)
+    if direct and not metadata_merged:_prune_unreachable(writer)
     # Navigation verification rejects merges of independently interactive identities.
     first=Path(destination).with_suffix('.first.pdf')
-    writer.write(first);writer.close();del writer,reader;gc.collect()
+    if not metadata_merged:
+        with first.open('xb') as stream:writer.write(stream)
+    writer.close();del writer,reader;gc.collect()
     selected=first
     merged_reader=unmerged_reader=None
     try:
+        if metadata_merged:raise ValueError('Merging altered document metadata identities.')
         merged_reader=reader_for(first)
-        if navigation_fingerprint(merged_reader)!=baseline_navigation:raise ValueError('Protected navigation changed.')
+        if fingerprint(merged_reader,run_output)!=baseline_navigation:raise ValueError('Protected navigation changed.')
         unmerged_reader=reader_for(unmerged)
         for index in range(len(merged_reader.pages)):
-            if page_signature(unmerged_reader,index)!=page_signature(merged_reader,index):raise ValueError('Deduplication altered drawing resources.')
+            if signature(unmerged_reader,index)!=signature(merged_reader,index):raise ValueError('Deduplication altered drawing resources.')
         if manifest.get('consolidated'):verify_consolidated(merged_reader,manifest)
         else:verify_flattened(merged_reader,manifest.get('evidence',[]))
+        if manifest.get('ink_runs'):
+            verify_consolidated(merged_reader,{'consolidated':manifest['ink_runs']})
     except (ValueError,AttributeError,KeyError):
         selected=unmerged
         manifest['deduplication_skipped']='Merging altered protected navigation/identities.'
     finally:
         merged_reader=unmerged_reader=None
         gc.collect()
-    if kind=='direct':
+    if direct:
         with selected.open('rb') as stream,Path(destination).open('xb') as output:
             shutil.copyfileobj(stream,output)
     else:
         with selected.open('rb') as stream:
             rebuilt=PdfWriter(clone_from=reader_for(stream));rebuilt.write(destination);rebuilt.close()
         del rebuilt;gc.collect()
-    if navigation_fingerprint(reader_for(destination))!=baseline_navigation:
+    if fingerprint(reader_for(destination),run_output)!=baseline_navigation:
         raise ValueError('Deduplication changed protected navigation/identities; candidate rejected.')
-    first.unlink()
+    if not metadata_merged:first.unlink()
     unmerged.unlink()
     return manifest
 
@@ -616,10 +821,16 @@ def report_text(report):
     return '\n'.join(lines)+'\n'
 
 
+def pack_pymupdf(source, destination):
+    import pymupdf
+    with pymupdf.open(source) as document:
+        document.save(destination,garbage=0,deflate=True,use_objstms=1,clean=False,no_new_id=True)
+
+
 def optimize_viewing(source,destination,expected_source_sha256=None,checkpoint=None,
                      time_budget_seconds=None,disk_budget_bytes=None,verification_workers=None,
                      parallel_candidates=False,optimizer='adaptive'):
-    try:import pymupdf
+    try:importlib.import_module('pymupdf')
     except ImportError as exc:raise ValueError('PyMuPDF is missing. Run Setup Dependencies.cmd, then try again.') from exc
     source,destination=Path(source).expanduser().absolute(),Path(destination).expanduser().absolute()
     resources=verification_resources(verification_workers)
@@ -818,7 +1029,7 @@ def optimize_viewing(source,destination,expected_source_sha256=None,checkpoint=N
                 reused=metadata is not None and cache.materialize(file_context,packed)
                 if not reused or filehash(packed)!=metadata.get('candidate_sha256'):
                     packed.unlink(missing_ok=True)
-                    with pymupdf.open(path) as document:document.save(packed,garbage=0,deflate=True,use_objstms=1,clean=False,no_new_id=True)
+                    pack_pymupdf(path,packed)
                     candidate_hash=_store_candidate(cache,file_context,packed)
                     cache.store_json(meta_context,{'candidate_sha256':candidate_hash})
                 else:report['checkpoint']['resumed']=True
@@ -918,10 +1129,11 @@ def optimize_viewing(source,destination,expected_source_sha256=None,checkpoint=N
             report['candidates']=[{k:v for k,v in c.items() if k not in {'path','manifest'}} | {'benchmark_file':Path(c['path']).name,'converted_annotations':c['manifest'].get('count',0),'batching':c['manifest'].get('batching')} for c in valid]
             while chosen:
                 try:
-                    stage(f'final acceptance: {chosen["kind"]}',(Path(temporary),))
+                    stage(f'final acceptance: PDF.js pages ({chosen["kind"]})',(Path(temporary),))
                     acceptance={}
                     acceptance['pdfjs_all_pages']=verify_pdfjs(source,chosen['path'],count,not chosen['exact'],
                                                                budget,node,resources['effective_workers'])
+                    stage(f'final acceptance: print and detail ({chosen["kind"]})',(Path(temporary),))
                     for page in pages:
                         budget.check('high-resolution and print acceptance',(Path(temporary),))
                         page_delta(source,chosen['path'],page-1,not chosen['exact'],4)
@@ -932,7 +1144,7 @@ def optimize_viewing(source,destination,expected_source_sha256=None,checkpoint=N
                     delta=page_delta(source,chosen['path'],detail_page-1,not chosen['exact'],8,crop)
                     acceptance['detail_crop']={'page':detail_page,'crop':crop,'dpi':576,**delta}
                     from browser_check import check_browser
-                    budget.check('browser acceptance',(Path(temporary),))
+                    stage(f'final acceptance: browser navigation ({chosen["kind"]})',(Path(temporary),))
                     acceptance['browser']=check_browser(source,chosen['path'],pages,budget.timeout(1200),source_result=source_browser)
                     report.update(acceptance)
                     break

@@ -10,6 +10,20 @@ import time
 import tempfile
 
 
+POINTS_PER_MM = 72 / 25.4
+BITMAP_PAPERS = {
+    'letter': ('US Letter', (612, 792)),
+    'source': ('Original size', None),
+    'a3': ('A3', (297 * POINTS_PER_MM, 420 * POINTS_PER_MM)),
+    'a4': ('A4', (210 * POINTS_PER_MM, 297 * POINTS_PER_MM)),
+    'a5': ('A5', (148 * POINTS_PER_MM, 210 * POINTS_PER_MM)),
+    'a6': ('A6', (105 * POINTS_PER_MM, 148 * POINTS_PER_MM)),
+    'b5': ('ISO B5', (176 * POINTS_PER_MM, 250 * POINTS_PER_MM)),
+    'legal': ('US Legal', (612, 1008)),
+    'tabloid': ('US Tabloid', (792, 1224)),
+}
+
+
 def filesystem_path(path):
     path = str(Path(path).absolute())
     # Windows image IO and recursive cleanup need the extended prefix on long paths.
@@ -84,7 +98,7 @@ def qpdf_identity(budget=None,root=None):
     return executable,version.stdout.strip().splitlines()[0],executable_hash
 
 
-def build_qpdf_candidate(source,destination,budget=None,identity=None,strict=False):
+def build_qpdf_candidate(source,destination,budget=None,identity=None,strict=False,*,verify_warnings=None):
     executable,version_text,_=identity or qpdf_identity(budget)
     command=[executable,str(source),'--recompress-flate','--compression-level=9',
              '--object-streams=generate','--stream-data=compress',str(destination)]
@@ -96,14 +110,18 @@ def build_qpdf_candidate(source,destination,budget=None,identity=None,strict=Fal
                  '--remove-unreferenced-resources=no',str(destination)]
     child=_run(command,1800,budget,'qpdf candidate generation',capture_output=True,text=True,
                creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-    if child.returncode not in ((0,) if strict else (0,3)) or (strict and child.stderr.strip()):
+    if strict and child.returncode == 3 and verify_warnings is not None:
+        verify_warnings(child.stderr)
+    elif child.returncode not in ((0,) if strict else (0,3)) or (strict and child.stderr.strip()):
         raise ValueError('qpdf failed or reported warnings: '+child.stderr[-1500:])
     if not Path(destination).is_file():raise ValueError('qpdf produced no output.')
     return version_text
 
 
-def check_qpdf(path,identity,budget=None):
+def check_qpdf(path,identity,budget=None,*,verify_warnings=None):
     result=_run([identity[0],'--check',str(path)],1800,budget,'qpdf validity check',
                 capture_output=True,text=True,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-    if result.returncode or result.stderr.strip():
+    if result.returncode == 3 and verify_warnings is not None:
+        verify_warnings(result.stderr)
+    elif result.returncode or result.stderr.strip():
         raise ValueError('qpdf validity check failed or reported warnings: '+result.stderr[-1500:])

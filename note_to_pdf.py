@@ -596,6 +596,8 @@ def report_markdown(report):
         f"- **Size:** {report['source_note_bytes']:,} bytes ({report['source_note_bytes'] / (1024 * 1024):.2f} MiB)",
         f"- **SHA-256:** `{report['source_note_sha256']}`",
     ]
+    if report.get('skip_verification'):
+        lines[2:2] = ['Output verification was skipped. Compare this PDF with the original note before use.', '']
 
     preflight = report.get('preflight', {})
     lines.extend([
@@ -815,6 +817,7 @@ def convert_note_to_pdf(
     no_toc=False,
     expected_source_sha256=None,
     expected_renderer_sha256=None,
+    skip_verification=False,
 ):
     """Bridge BOOX .note archive to verified vector PDF with isolation, disk safety, and budget enforcement."""
     started = time.monotonic()
@@ -836,7 +839,7 @@ def convert_note_to_pdf(
 
     # Reference tablet export
     ref_info = None
-    if reference_pdf:
+    if reference_pdf and not skip_verification:
         ref_path = Path(reference_pdf).resolve()
         if not ref_path.is_file():
             raise FileNotFoundError(f"Reference PDF not found: {ref_path}")
@@ -889,6 +892,7 @@ def convert_note_to_pdf(
         'reference_pdf': ref_info,
         'audit_job_dir': str(audit_job_dir),
     }
+    if skip_verification:report['skip_verification'] = True
 
     with tempfile.TemporaryDirectory(prefix='ntp-scratch-') as scratch_dir_str:
         scratch_dir = Path(scratch_dir_str)
@@ -1015,14 +1019,16 @@ def convert_note_to_pdf(
                     time_budget_seconds=remaining_time,
                     disk_budget_bytes=remaining_disk,
                     optimizer=optimizer,
+                    **({'skip_verification':True} if skip_verification else {}),
                 )
                 opt_json_path = scratch_optimized_pdf.with_suffix('.json')
                 if opt_json_path.exists():
                     opt_rep = json.loads(opt_json_path.read_text(encoding='utf-8'))
                     report['optimization_report'] = opt_rep
-                    if opt_rep.get('status') == 'optimized' and scratch_optimized_pdf.is_file():
+                    expected_status = 'unverified' if skip_verification else 'optimized'
+                    if opt_rep.get('status') == expected_status and scratch_optimized_pdf.is_file():
                         selected_pdf = scratch_optimized_pdf
-                        report['optimization_verdict'] = 'smaller-lossless'
+                        report['optimization_verdict'] = 'unverified copy' if skip_verification else 'smaller-lossless'
                     else:
                         report['optimization_verdict'] = opt_rep.get('classification', 'retained direct converted PDF')
                 else:
@@ -1149,6 +1155,7 @@ def main(argv=None):
 
     parser.add_argument('--expected-source-sha256')
     parser.add_argument('--expected-renderer-sha256')
+    parser.add_argument('--skip-verification', action='store_true', help='Skip output verification in the optional Direct optimization pass.')
     args = parser.parse_args(argv)
 
     if args.inspect_only:
@@ -1176,6 +1183,7 @@ def main(argv=None):
             no_toc=args.no_toc,
             expected_source_sha256=args.expected_source_sha256,
             expected_renderer_sha256=args.expected_renderer_sha256,
+            skip_verification=args.skip_verification,
         )
         print(f"Pipeline Result: {report['status']}")
         print(f"Conversion Verdict: {report['conversion_verdict']}")

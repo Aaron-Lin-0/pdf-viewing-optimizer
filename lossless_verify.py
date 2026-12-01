@@ -3,7 +3,7 @@
 No drawing interpretation, rounding, annotation conversion or renderer is used.
 Only storage layout, update IDs and lossless Flate encoding may differ.
 """
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from decimal import Decimal
 import base64
 import hashlib
@@ -23,6 +23,7 @@ from navigation import is_signature_object, validate_input
 
 
 POLICY_VERSION = 'quick-lossless-1'
+INCREMENTAL_WARNING = 'This PDF has incremental revisions. Select Thorough optimization and review the file again.'
 MAX_FILE_BYTES = 512 * 1024**2
 MAX_OBJECTS = 500_000
 MAX_DEPTH = 256
@@ -56,6 +57,9 @@ class _ExactFloat(FloatObject):
 
 
 class _StrictReader(PdfReader):
+    def _handle_encryption(self, password):
+        raise UnsupportedPDF('Encrypted PDFs are not supported; their protection would be lost.')
+
     def _read_pdf15_xref_stream(self,stream):
         result=super()._read_pdf15_xref_stream(stream)
         ref=result.indirect_reference
@@ -65,7 +69,7 @@ class _StrictReader(PdfReader):
     def _process_xref_stream(self, xrefstream):
         # pypdf omits /Prev from the public trailer of an xref-stream PDF.
         if '/Prev' in xrefstream:
-            raise UnsupportedPDF('This PDF has incremental revisions. Select Thorough optimization and review the file again.')
+            raise UnsupportedPDF(INCREMENTAL_WARNING)
         # The public trailer retains only pypdf's known keys. Do not lose
         # application-defined trailer entries when reading a stream-based xref.
         self.quick_trailer={key:value for key,value in xrefstream.items()
@@ -110,7 +114,7 @@ def strict_reader(path):
     for key,value in getattr(reader,'quick_trailer',{}).items():reader.trailer.setdefault(key,value)
     validate_input(reader)
     if '/Prev' in reader.trailer:
-        raise UnsupportedPDF('This PDF has incremental revisions. Select Thorough optimization and review the file again.')
+        raise UnsupportedPDF(INCREMENTAL_WARNING)
     root = reader.trailer['/Root']
     if '/AcroForm' in root and '/XFA' in root['/AcroForm']:
         raise UnsupportedPDF('XFA is unsupported in quick mode.')
@@ -239,14 +243,16 @@ def _raw_items(value):
     return {str(k): v for k, v in value.items()}
 
 
-def verify_lossless(source, candidate, check=lambda: None, *, _source_reader=None):
+def verify_lossless(source, candidate, check=lambda: None, *, _source_reader=None, _retain_source_transport=False,
+                    _inspect_verified_candidate=None, _retain_verified_candidate=None):
     """Compare every reachable logical object, preserving reference identity.
 
     Unreachable objects must be preserved with a complete identity mapping too.
     Ambiguous mappings that cannot be verified and incremental history are declined.
     Stream decoding is bounded and restricted to the Flate transport layer.
     """
-    with strict_parsing(), (_source_reader or strict_reader)(source) as before, strict_reader(candidate) as after:
+    with strict_parsing(), (_source_reader or strict_reader)(source) as before, ExitStack() as candidate_scope:
+        after = candidate_scope.enter_context(strict_reader(candidate))
         headers=[]
         for reader in (before,after):
             match=re.fullmatch(r'%PDF-(\d)\.(\d)',reader.pdf_header)
@@ -378,6 +384,10 @@ def verify_lossless(source, candidate, check=lambda: None, *, _source_reader=Non
             refs.update((n,0) for n in reader.xref_objStm)
             transport=set(getattr(reader,'quick_xref_ids',set()))
             transport.update((value[0],0) for value in reader.xref_objStm.values())
+            # Current-revision qpdf copies can retain old transport carriers as
+            # ordinary orphan streams. Compare those carriers as data too.
+            if side == 0 and _retain_source_transport:
+                transport.clear()
             unused.append(refs-mapped.keys()-storage[side]-transport)
         original_orphans=len(unused[0])
         if len(unused[0])!=len(unused[1]):
@@ -442,6 +452,10 @@ def verify_lossless(source, candidate, check=lambda: None, *, _source_reader=Non
         if not unused[1].issubset(reverse):
             raise UnsupportedPDF('Some unreferenced candidate objects were not verified.')
         check()
+        if _inspect_verified_candidate is not None:
+            _inspect_verified_candidate(after)
+        if _retain_verified_candidate is not None:
+            _retain_verified_candidate(after, candidate_scope)
         return {'policy': POLICY_VERSION, 'complete': True, 'logical_objects': len(forward),
                 'streams': streams, 'pages': len(before.pages), 'decoded_bytes_compared': decoded[0],
                 'identity_preserved': True, 'unreferenced_objects_preserved': original_orphans, 'visual_checks': 'not run',

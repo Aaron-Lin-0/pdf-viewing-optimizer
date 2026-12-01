@@ -5,9 +5,27 @@ description: "Optimize user-specified vector, bitmap/scanned and mixed PDFs, inc
 
 # Optimize PDFs
 
-Run the bundled [optimizer](scripts/optimize_pdf.py) locally on user-specified PDFs. For faster viewing requests, use `--viewing-copy`: it selects candidates by measured rendering cost while preserving vector geometry and navigation. For storage-only requests, keep the existing default mode.
+Run the packaged `scripts/optimize_pdf.py` helper locally on attached or
+user-specified PDFs. Use **Direct** for a quick verified viewing copy. Use
+**Thorough** when the user asks to measure rendering gains and select a candidate.
+For storage-only requests, use the legacy default mode.
 
 ## Inputs and outputs
+
+The separate opt-in `--viewing-copy --viewing-profile bitmap` creates experimental
+raster study copies. The default is Letter at 300 DPI. Use it only when the user
+explicitly accepts finite-resolution images and flattened visible layers and
+supported handwriting annotations. Paper choices are `letter`, `source`, `a3`,
+`a4`, `a5`, `a6`, `b5`, `legal` and `tabloid`. DPI is 300, 450 or 600.
+Add `--study-flatten-text` only when the
+user accepts losing text search, selection, copying and OCR in the study copy.
+Standard Ink and recognized BOOX handwriting become pixels and lose individual
+stroke editing in the copy. Forms, links, comments, hidden layers and positional
+bookmarks are unsupported.
+Flat and nested Fit bookmarks, labels, attachments and metadata are retained. Reports establish
+saved-image integrity, not mathematical meaning or viewing speed. Human review
+remains necessary. Exact-mode preservation and benchmark descriptions below do
+not apply to bitmap mode; never use it as an automatic fallback.
 
 - Accept local paths, available PDF attachments, and local `file:///` URLs. Decode URL escapes such as `%20`; on Windows, a file URL's `System.Uri.LocalPath` gives the filesystem path. Quote paths containing spaces.
 - Process the files the user names, or the PDF files in a folder they explicitly select for batch processing. If the intended files are unclear, ask for the missing paths.
@@ -16,16 +34,16 @@ Run the bundled [optimizer](scripts/optimize_pdf.py) locally on user-specified P
 
 ## Run
 
-1. Locate Python and the dependencies. In Codex desktop, prefer the Python returned by `mcp__codex_app__load_workspace_dependencies`; do not hard-code a dated runtime path. Otherwise use an available Python 3.10+ interpreter. The script needs `pypdf>=6.10`, `pypdfium2>=5.14`, and `Pillow`. If dependencies are missing, use a task-local virtual environment instead of altering an unrelated Python installation.
+1. Locate Python 3.10+ and the dependencies for the selected mode. In Codex desktop, use the workspace runtime if available. The legacy modes need pypdf, pypdfium2 and Pillow. Follow the pinned Direct and Thorough requirements below for viewing copies. If dependencies are missing, use a task-local virtual environment.
 2. Resolve the helper relative to this skill directory, not a previous chat's output folder. Run one file at a time to limit memory use:
 
    ```powershell
-   & $pdfPython (Join-Path $skillFolder 'scripts\optimize_pdf.py') $sourcePdf $outputPdf
+   & $pdfPython (Join-Path $skillFolder 'scripts\optimize_pdf.py') $sourcePdf $outputPdf --viewing-copy --viewing-profile quick
    ```
 
    `$skillFolder` is the directory containing this `SKILL.md`. The three path variables should contain actual filesystem paths, not file URLs. The Windows drag-and-drop launcher is unnecessary when invoking the helper directly.
 
-3. Allow verification to finish. Default, OCR-removal and inlining modes require matching page counts, rendered dimensions, and pixel hashes for every page at 144 DPI in PDFium, including annotations and form appearances. Fast handwriting permits its documented edge-shading guard; viewing-copy mode uses the stronger checks below. These renderings are checks only; the output retains its vector and image content. Keep the helper's per-page document reopening: retaining PDFium documents across this BOOX export caused severe verification slowdown.
+3. Allow verification to finish. Default, OCR-removal and inlining modes require matching page counts, rendered dimensions, and pixel hashes for every page at 144 DPI in PDFium, including annotations and form appearances. Fast handwriting permits its documented edge-shading guard. Viewing-copy profiles use the checks below. Except in opt-in Bitmap mode, page rendering is used for verification and the copy retains vector and image content.
 4. In legacy modes, treat a file as successful only after exit code zero and an existing output file. Viewing-copy mode may exit successfully with reports only and status `no improvement`; retain the original in that case. If a file fails, report its error and continue with other requested files. Resolve ordinary path or dependency errors, but do not bypass a visual mismatch, signature restriction, or encryption restriction to force a result.
 
 ## Report
@@ -34,15 +52,28 @@ Link each successful optimized copy and report its original/output sizes, percen
 
 Describe the check as identical rendering at 144 DPI in PDFium, not a guarantee for every renderer, zoom level, or interactive state. Do not promise faster Firefox scrolling: unique handwriting strokes remain, and speed must be measured separately.
 
-## Viewing-copy mode
+## Direct viewing copies
+
+Direct needs pypdf 6.10.0, pypdfium2 5.14.0, Pillow 12.3.0, Node.js 22.13+,
+PDF.js 6.4.299, `@napi-rs/canvas` and the bundled qpdf 12.4.2. It runs one
+lossless transformation chain and checks navigation, geometry, all pages in
+PDFium and PDF.js, plus high-resolution, print and detail samples. A smaller
+verified copy preserves live annotations and searchable text. Reports record
+size and verification coverage. Rendering speed is unmeasured.
+
+Direct can verify a temporary snapshot for supported Fast Web View and
+incremental saves. The original keeps its save history. The report records the
+snapshot proof and hashes, and final checks compare against the original.
+
+## Thorough viewing copies
 
 Use an explicit output path in the current deliverables folder and run one document
 at a time. Add `--viewing-copy` without other mode flags. `--parallel-candidates`
 may build independent built-in candidates concurrently when extra RAM and disk
 bandwidth are available; it does not parallelize documents, benchmarks or publication. Keep all bundled helper
 Python files, `pdfjs_benchmark.mjs` and `browser_harness.html` beside the optimizer.
-This mode additionally requires PyMuPDF >=1.28, Node.js 22.13+, pdfjs-dist 6.4.299,
-@napi-rs/canvas and installed Zen/Firefox. The Windows skill includes qpdf 12.4.2
+This mode adds PyMuPDF 1.28.2 and an installed Firefox or Zen to the Direct
+requirements. The Windows skill includes qpdf 12.4.2
 under `scripts/vendor/qpdf`; `PDF_QPDF` may select another executable. Locate available runtimes; use a task-local
 dependency folder/environment when a dependency is missing. Set PDF_NODE,
 PDF_NODE_MODULES or PDF_BROWSER only when selecting alternative installed tools.
@@ -70,8 +101,8 @@ the platform's normal permission mechanism because it cannot launch in the sandb
 Ordinary form controls, read-only/hidden flags, comments and internal links are
 exercised; layer on/off checks cover every page. XFA and scripted interaction
 cannot be accepted by this harness, so retain the original. External website/file
-targets are compared without opening them. The harness uses installed PDF.js in
-Zen; do not describe it as a test of every built-in viewer version or extension.
+targets are compared without opening them. The harness uses the installed PDF.js
+package in Firefox or Zen. State which browser was actually tested.
 
 Benchmarks separate load, operator preparation, cold rendering and cached drawing;
 never add overlapping phases. Use fresh sequential processes, alternating order,

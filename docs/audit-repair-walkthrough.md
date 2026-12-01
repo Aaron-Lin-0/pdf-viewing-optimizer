@@ -1,8 +1,9 @@
-# Implementation walkthrough: four remaining audit repairs
+# Historical walkthrough: four audit repairs
 
-Prepared against commit `70618a3` (2026-11-03). This is implementation guidance
-for P15 in [the roadmap](roadmap.md), not a separate roadmap. The four numbers
-here refer to the **second audit**, not the original six-finding audit.
+Prepared against commit `70618a3` (2026-11-03). P15 was completed and
+release-qualified on 2026-11-04. This file records the implementation guidance
+used for the four findings from the second audit. The
+[current work queue](roadmap.md#current-work-queue) covers pending work.
 
 ## Task for the implementing agent
 

@@ -1,0 +1,38 @@
+[package]
+name = "pdf-navigation-pilot"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "rust/navigation.rs"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "pdf-rust-probe"
+path = "rust/main.rs"
+
+[[bin]]
+name = "pdf-rust-probe-gui"
+path = "rust/gui_main.rs"
+
+[[bin]]
+name = "pdf-viewing-optimizer-rust"
+path = "rust/optimizer_gui.rs"
+
+[[bin]]
+name = "pdf-viewing-optimizer-rust-cli"
+path = "rust/optimizer_cli.rs"
+
+[[bin]]
+name = "pdf-rust-packer"
+path = "rust/packer.rs"
+required-features = ["flpdf-pack"]
+
+[features]
+flpdf-pack = ["dep:flpdf", "dep:zlib-rs"]
+
+[dependencies]
+sha2 = "0.10.9"
+flpdf = { version = "=0.10.0", optional = true }
+zlib-rs = { version = "=0.6.9", optional = true }

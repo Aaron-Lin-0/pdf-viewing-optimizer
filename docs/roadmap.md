@@ -1,126 +1,926 @@
-# Main improvement plan: adaptive optimizer selection
+# Roadmap for verified PDF viewing copies
 
-**Status: active, primary roadmap. Adopted 2026-10-18.** Start future improvement
-work here. This is the maintained plan for the next iteration; it supersedes the
-old comparison handoff as a work queue. Update this file when priorities change
-instead of creating a competing plan.
+Make PDFs easier to read while preserving the content required by the selected
+profile. Reduce rendering work where evidence shows a gain. Measure storage
+savings separately.
 
-The goal is to select a small set of PDF optimizers from the source's actual
-structure and the user's objective, then verify which results are useful.
-**File characteristics select candidates; preservation and measurements select
-outputs.** Expected benefits are hypotheses until measured.
+- **Direct** is the default Windows workflow for verified exact viewing copies.
+  It preserves supported content in a single optimization chain without timing
+  routine jobs. See the [Direct plan](quick-lossless-plan.md).
+- **Thorough** compares candidates and measures their rendering cost before
+  selecting an output. Actual input structure guides candidate selection.
+  See the [production acceptance rules](design.md).
+- **Study copies** require explicit opt-in to their declared appearance and
+  feature tradeoffs. The experimental bitmap profile fits eligible PDFs with
+  finite-resolution pages. Vector study is research for cases where zoom detail
+  or searchable text matters. See the [bitmap contract](design.md#experimental-bitmap-study-contract-bitmap-study-2).
 
-This document describes completed and planned work. Current production behavior and acceptance
-rules remain in [design.md](design.md). The existing exhaustive comparison runner
-is documented in [comparison.md](comparison.md). The companion classifier/planner
-does not replace the production acceptance path; production exact checkpoint reuse
-and batch restart recovery are implemented as described under P11.
+## Current work queue
 
-## Current foundation and immediate priority
+Follow this order for general improvement work. Record any blocked check and
+continue with independent work in queue order. Update this section when evidence
+or a user decision changes the next action. The numbered milestones below hold
+the implementation plans and history. The [design](design.md) governs
+production acceptance, and the [comparison guide](comparison.md) governs the
+separate research runner.
 
-**Next action (2026-11-04): continue P13/P14 through code and automated validation;
-Computer Use is excluded by user instruction. Native P13 qualification is deferred
-and P14 real-document holdout acceptance remains open. Scoped batching and source
-browser viability are implemented and generated-fixture qualified below.
-P15 is release-qualified.** Preserve the existing milestone numbers and
-completed history.
-The objective remains smaller, efficiently rendered copies without sacrificing
-required content; these repairs make preservation and selection evidence reliable.
+1. **Qualify the Windows beta.** Bitmap is the first choice for supported PDFs
+   primarily read at normal zoom. Direct is the default when fidelity and
+   interactive features must survive. Exercise setup, review, cancel, run and
+   opening results from the exact package. Aim for a verified, usable copy on at
+   least 90% of a representative sample of intended workloads, using one result
+   per document and reporting safe refusals and no-benefit outcomes separately.
+   Generated fixtures provide regression evidence. Record the actual sample and
+   outcome counts before making a coverage claim.
+   The [paired Windows beta sample](#paired-windows-beta-sample) records the
+   current coverage result. Direct supports proven two-stream Fast Web View
+   layouts, including a narrow set of hint warnings, and supported classic,
+   stream-based and mixed appended saves. A separate index proof covers the
+   writer-allocation warning on clean sources. The classic-table repairs added
+   two verified Direct copies in the latest retest. Use Thorough as a baseline
+   for applicable referrals.
+   The [Windows package handoff](#windows-package-handoff) verified fresh setup,
+   Unicode selection, cancellation, Direct completion, and the Explorer and
+   Notepad actions. Complete the physical desktop drop and default PDF handler
+   checks. The Windows drop-message regression covers Unicode paths and review.
+   The frozen initial routing verified 19 of 24 course PDFs. Alternate routes
+   produced verified copies for three more on those same inputs. A separate
+   12-file holdout with Direct first and Thorough on eligible referrals
+   verified every file. These samples clear the numerical screen with
+   fallbacks. Keep the full corpus replay and native release checks open.
+   Work through the [course-note compatibility repairs](#course-note-compatibility-repairs)
+   to recover additional cases and show safe refusals earlier.
+2. **Qualify bitmap savings and reading quality.** The generated
+   hardening regressions cover missing drawing resources, compact Windows output
+   paths, cumulative image limits and completed-page progress. Bitmap now accepts
+   supported BOOX handwriting and standard Ink. Keep the generated appearance,
+   missing-layer, interactive-annotation refusal and additional paper-size cases
+   in qualification. The [BOOX Bitmap screen](#boox-bitmap-qualification) verifies
+   A5 at 300 DPI on the dense holdout. Time strict parsing, qpdf validation and
+   drawing inventory individually before changing the renderer or compression.
+   Verify visible checking progress in the
+   Windows release. Include the opt-in
+   text rasterization path and preservation of whole-page bookmark hierarchies in
+   qualification. The native package completed the Original size/450 DPI and
+   Letter/300 DPI generated runs with their prior outputs intact. Continue
+   qualification of first-run setup, early size feedback and result actions. Verify
+   the release package bytes and extracted runtime, complete native Windows
+   acceptance, and run fresh CI against the shipping source. Packaged Bitmap
+   image checks passed on three selected
+   course PDFs. Two copies used 84–91% less cold-render CPU at matched content
+   scale in standalone PDF.js. Their creation times were about 7 and 62 seconds.
+   The third copy was larger than its source. The latest package repeated the
+   four-page Bitmap holdout and preserved the earlier image payloads. Its 5.02 MB
+   source produced a 0.64 MB copy. At matched scale, median cold PDF.js CPU
+   fell 88% across all four pages and median first-page Firefox redraw fell
+   from 140 to 18 ms over three alternating pairs. The all-page 96-DPI views and
+   300-DPI print detail retained the inspected decimal marks, arrows, fractions
+   and subscripts. Ink edges were softer on the copy. The results qualify the
+   tested holdout and preset. Native release checks and CI remain open. See the
+   [release checklist](testing.md#bitmap-study-copy-release-acceptance).
+3. **Advance the Direct speedup in the same beta.** Qualify paired PDFium strips
+   and the PDF.js equality shortcut with complete exact jobs. Generated
+   matrix and interaction fixtures passed the independent render and disposable
+   Zen browser checks. The packaged Direct retry completed the 65-page BOOX
+   timeout case with every acceptance check. Use the
+   [performance plan](#performance-plan) and [processing experiments](#direct-processing)
+   to qualify wall time and memory across more dense inputs.
+   The [Rust migration screen](#gradual-rust-migration) found a navigation
+   hotspot on the dense export and negligible cost on the independent 19-page
+   input. A focused Python change reduced dense navigation time by about 11%.
+   The [Rust navigation pilot](#gradual-rust-migration) also matched Python on
+   the authorized dense and independent real-PDF pairs. The dense navigation
+   gain varied across rounds. The [Direct review and snapshot
+   profile](#direct-review-and-snapshot-profile) found that resolving the source
+   and candidate object inventories took about 145 seconds on the dense input.
+   Reusing both verified readers matched fresh structural signatures. The
+   opt-in Direct path releases both readers before PDFium verification. The
+   [batched Rust token decoder](#batched-rust-token-decoder) matched pypdf byte
+   payloads on the generated fixtures and the independent holdout. The
+   [Windows probe executable](#windows-probe-executable) now runs both native
+   components. The [Rust-backed Direct optimizer](#rust-backed-direct-optimizer)
+   runs native Form analysis and signatures in the full viewing-copy workflow.
+   The [flpdf screen](#flpdf-library-screen) identifies strict read-only object
+   inventory as the next library integration candidate. The [optional Rust pack](#optional-flpdf-packing)
+   has a verified fallback in Direct and Bitmap, with a measured Bitmap
+   compression gain on a generated fixture.
+   Keep the Rust build experimental until a dense full-job comparison clears
+   the Direct gate.
+   Continue compatibility and routing work in the current queue.
+   Increasing PDFium workers
+   from four to eight gave smaller additional full-job savings, and the dense
+   holdout remained below the end-to-end target. Six full Direct jobs on a
+   17-page course PDF moved from 11.30 to 10.75 seconds median with three PDF.js
+   workers instead of two. The PDF.js stage went from 2.49 to 2.08 seconds.
+   The opt-in [PDF.js worker tuning](#pdfjs-worker-tuning) reproduced all 65
+   page comparisons on the dense replay. Keep the defaults and measure each
+   setting in paired full jobs with process-tree memory before combining them.
+4. **Park vector study.** The appearance-screened Form-call and inline treatments
+   missed the 10% standalone cold CPU gate against Direct. Inlining reduced
+   preparation CPU but retained the same drawing-operator count as the Form-call
+   treatment, and the saved drawing times showed little additional gain. Resume
+   grouping, point reduction, curve fitting or a strength slider only when new
+   evidence identifies a safely removable cost with a plausible gain. Use the
+   [research protocol](#vector-study-research-protocol) when work advances.
+5. **Keep deferred tracks in the backlog.** P13 native qualification and P14's
+   real-document holdout remain open. [P18](#p18-boox-note-to-vector-pdf-pipeline)
+   still needs independent all-page tablet fidelity checks. [P19](#p19-exact-boox-pdf-compaction)
+   advances only on its own exact preservation and added storage savings gates.
+   [P17](#p17-notes-to-latex-study-copy-research) remains separate transcription
+   research.
 
-**Next queued initiative: [P16 — approximate handwriting research](#p16-approximate-handwriting-research-and-conditional-product-option).**
-The user has requested a procedure for testing bounded point reduction and curve
-optimization while protecting small writing. P16-A repairs the legacy transparency
-gap before experimental rewriting; P16-B through P16-E establish eligibility,
-quality checks and measured benefit. Curve fitting and a public option are
-conditional follow-ups. Existing P13/P14 qualification remains open as recorded;
-this plan neither completes it nor changes current exact-mode acceptance.
+Record detailed evidence, source identities and run progress under ignored
+`audit-output/`. Check completed records, artifact hashes and applicable
+acceptance results before advancing a milestone. An earlier package or a
+generated fixture can support a decision within its tested scope. Keep real-PDF
+work and timings sequential.
 
-**Additional research option: [P17 — notes to LaTeX study copies](#p17-notes-to-latex-study-copy-research).**
-Investigate the local `pdf-text-extractor` companion as an ingestion/UI starting
-point for editable `.tex` plus a compiled PDF. This is content transcription and
-retypesetting, with its own review contract; it cannot qualify as an exact viewing
-copy or a P16 geometry-preserving treatment. P17 research may proceed independently
-of P16, without displacing the current direct-mode and P13/P14 qualification work.
+### Windows package handoff
 
-**Active input track: [P18 — BOOX `.note` to vector PDF](#p18-boox-note-to-vector-pdf-pipeline).**
-A pinned, narrowly patched Rust fork of `boox-notes-renderer` provides strict,
-decimation-free vector conversion behind the `note_to_pdf.py` adapter. Multi-page
-whole-notebook lossless verification against the converter's vector output (`ME 505.note`,
-91 pages) bounds verification memory with 30-page PDF.js appearance chunks, and Stage 2 Direct
-optimization achieves 73–75% size reductions on dense handwriting while preserving the
-converter's stream without regression. This verifies optimizer stream preservation, not
-equivalence to the BOOX tablet's hardware rasterizer. Tablet export comparison (`ME 505.pdf`)
-was an empirical sample across 7 representative pages without an all-page gate. The tablet
-export contains 60,575 vector stamp annotations with vector appearance streams
-(`/Annots` -> `/Stamp` -> `/AP` -> `/N`), not raster handwriting (the 91 embedded page
-images occupy only ~698 KB combined and serve as background templates); its 440 MB size
-stems from per-stroke annotation dictionary and stream overhead, making structural optimization
-(flattening annotations, resource deduplication, stream packing) a viable target.
-An independent all-page tablet fidelity acceptance gate remains open. The separate
-conversion contract is finalized in [design.md](design.md#boox-note-conversion-contract-milestone-p18).
-P18 does not relax PDF acceptance rules.
+The November 26 extracted-package check started from an empty setup. The launcher
+showed setup guidance. An empty npm install returning success was detected by the
+local PDF.js load check. A fresh real install passed. The native launcher accepted a
+Unicode file argument. The picker added a second file from a separate folder and
+preserved both selections when a later picker was canceled. An unavailable test
+browser produced Thorough setup guidance and the two files remained selected when
+switching back to Direct.
 
-**Current priority (corrected 2026-11-02): direct viewing copies.** Keep useful
-transformations and comparable storage savings while removing exhaustive optimizer
-comparisons and rendering-speed benchmarks from routine jobs. Thirty seconds on a
-short document is aspirational, not a required benchmark or reason to discard
-inlining, deduplication or cleanup. Follow [quick-lossless-plan.md](quick-lossless-plan.md)
-before speculative adaptive selection. The default direct chain retains those
-transformations, packs once and verifies preservation. The earlier compression-only
-lane remains an explicit qpdf option. [design.md](design.md) defines both profiles;
-thorough gates remain unchanged. Fresh generated matrix and interaction fixtures
-pass the native-browser harness, and P15's native two-file GUI/release checks are
-complete.
+Canceling Direct review created zero output folders. A fresh run produced one
+verified copy and one reports-only result in sequence. Open folder launched the
+expected Explorer directory, and Open report opened the expected Markdown in
+Notepad. The saved three-page Direct copy passed its interaction checks in a
+disposable Zen profile. The physical cross-window drop and the Open PDF command
+through the default viewer remain separate checks.
 
-**Independent research: repeated Direct passes.** Use the
-[repeated-pass benchmark](comparison.md#repeated-direct-pass-benchmark) to
-measure whether a published Direct copy exposes additional savings or changes
-rendering cost. A second pass needs repeatable gains and preservation evidence
-against the original before it warrants investigation. If a transformation
-accounts for the gain, test whether it can run in the first pass.
+Bitmap review disclosed the study-copy tradeoffs and rejected the interactive PDF.
+Canceling kept the selected files and created zero Bitmap artifacts. The two
+supported Letter-sized sources ran at Original size/450 DPI and again at
+Letter/300 DPI. Each saved PDF matched its receipt. The second run used fresh
+filenames and retained the previous hashes. Both generated study copies retained
+the inspected dots, signs, small strokes and fraction bars at matched study and
+print scales. Broader readability and coverage across additional workloads
+remain open. The next section records measured coverage on the paired inputs.
 
-**Processing-cost follow-up:** the Direct construction path now replaces its
-final parse/rebuild with explicit reachability cleanup and an exclusive copy
-of the checked saved candidate. Inlining avoids redundant grammar scans and
-decoding Forms without child XObjects. See [the Direct plan](quick-lossless-plan.md#next-speed-work).
-This does not change recipe selection, preservation thresholds or P13/P14's
-outstanding qualification work. Private timing evidence stays under ignored
-`audit-output/`.
+### Paired Windows beta sample
 
-The maintained implementation already includes:
+The November 26 comparison froze 24 unique course PDFs before running either
+build. It took two plain text PDFs, two text PDFs with document features, and
+five graphics or mixed PDFs from each of four size bands. Both builds checked
+the same files one at a time. Text stayed on Direct. Eligible graphics used the
+Letter/300-DPI Bitmap profile with Flatten text off, with Direct available after
+a Bitmap refusal. The five targeted layout controls were outside this sample.
 
-- Production viewing-copy generation and its existing preservation/performance
-  gates, plus the legacy CLI/Python modes.
-- A separate fixed-profile comparison runner with independent function/appearance
-  checks, native Firefox measurements, visual evidence and reports.
-- Comparison progress logs and heartbeats, real canvas/detail zoom completion
-  tracking, and append-only per-operation records. Those research-run records do
-  not provide automatic resume.
-- Separate PDF-function and source-image-region findings, alongside descriptive
-  missing/added ink, displacement, thickness and topology measurements.
+| Build | Verified Direct | Bitmap awaiting qualification | Safe refusal |
+| --- | ---: | ---: | ---: |
+| Published Windows beta | 6 | 2 | 16 |
+| Candidate before the hint repair | 11 | 2 | 11 |
+| Candidate with the two-stream hint repair | 14 | 2 | 8 |
+| Candidate with both hint and writer-allocation repairs | 17 | 2 | 5 |
+| Candidate with both classic-table repairs | 19 | 2 | 3 |
 
-**P12 is complete.** The Windows workflow now has keyboard-complete review and
-controls, startup dependency diagnostics, clean setup/package verification and a
-human-visible two-fixture acceptance run. Future work should begin with new measured
-evidence rather than extending this delivery plan speculatively.
-The architectural boundary is recorded in
-[ADR-001](adr-batch-workflow.md); this roadmap remains the ordered work queue.
+The hint repair added three Direct passes in the sample and one targeted pass.
+The writer-allocation repair added three more after verifying clean source
+syntax and matching independent active indexes. The latest ZIP added two more
+after proving the classic-table repairs, and kept the four targeted Direct
+passes. On the remaining targeted name/number-tree warning, Thorough published a
+verified faster copy after disposable browser acceptance in the earlier retest.
+The initial routing refused an encrypted input and two files with stream
+diagnostics. A follow-up used Direct on the two Bitmap outputs that were larger
+than their originals. Both produced smaller verified copies. Thorough then
+made an exact storage-only copy of one stream-diagnostic PDF in about four
+minutes, reducing it from 7.6 MB to 5.7 MB. The other had an unresolved reference
+and produced reports only. With these follow-ups, 22 of the 24 original inputs
+had a verified copy. The originals kept their hashes. The fallback sequence
+was chosen after the first sample.
 
-Run progress belongs in ignored `audit-output/`, not in this roadmap. Consult the
-relevant run's completed records, final status, hashes and report for current
-facts; do not infer completion from an older chat or partial assessment. Keep
-private files, paths, screenshots and detailed comparison reports out of commits.
-Do not change the running implementation during an active comparison.
+A separate holdout froze 12 different course PDFs before running any of them.
+It used two files per text category and graphics size band, with Direct first
+and Thorough for eligible referrals. The exact same ZIP produced nine verified
+Direct copies and three verified Thorough copies. Two Thorough results were
+storage-only. One exact result saved 5.8% in storage and used 17% less median
+cold PDF.js rendering CPU without crossing the latency regression limit. That
+Thorough job took about 14 seconds. All 12 originals retained their hashes.
+This closes the independent sample check for exact routes. The full corpus
+replay and Bitmap release acceptance remain open.
+
+One three-page Bitmap copy kept the inspected equations, signs and fine strokes
+readable at matched study and print scale. Standalone PDF.js cold-render CPU
+fell from 0.782 to 0.547 seconds across its three pages. Native Firefox redraw
+on the first page went from 23 to 19 ms in three alternating pairs. The Bitmap
+PDF used 8.4 times the original storage and did not meet the native timing gate.
+The other Bitmap copy still needs readability and viewing qualification.
+
+### Incremental-save preprocessing for Direct
+
+The Fast Web View retest recorded 157 incremental-revision refusals. Use those
+files to find authorized candidates and confirm their layouts before counting
+them as incremental saves. A generated fixture also showed pypdf reporting an
+older object binding after the newest revision freed it, while qpdf excluded it.
+
+1. **Resolve the latest revision.** Start with clean appended saves using classic
+   cross-reference tables. Walk the chain from the final `startxref` and apply
+   entries newest first, including free entries that suppress older bindings.
+   Compare the active object numbers, generations and offsets independently
+   against pinned qpdf. Decline ambiguous chains, unresolved references,
+   unaccounted warnings and index disagreements before rewriting.
+2. **Verify a temporary snapshot.** Extend the preparation path in
+   `tools/normalize_boox.py`. Bind the snapshot to the reviewed source hash and
+   prove the active object graph and streams survive the rewrite. Check that
+   replaced content stays replaced and freed objects do not reappear. Retain
+   the original and its revision history. Compare the final Direct copy against
+   the original with the existing rendering, geometry and navigation checks.
+3. **Integrate review and recovery.** Use the same eligibility checks for the
+   Windows picker, drag-and-drop, CLI and API. Show the preparation or refusal
+   reason during review and record the proof policy and hashes in the batch
+   result. Apply existing cancellation and publication safeguards.
+4. **Qualify before expanding.** Generated regressions cover single and multiple
+   saves, replaced and freed objects, a corrupt chain, mixed indices and Fast
+   Web View and NeoPdf controls. Clean stream-based and mixed saves require
+   agreement on compressed object bindings and proof of retained index and
+   carrier streams in the snapshot. The extracted sample exercised both routes.
+   Qualify broader coverage, an independent holdout, linearized bases with
+   appended edits and eligible Bitmap saves through their own gates.
+   [Implementation details and release gates](quick-lossless-plan.md#compatibility-plan-for-pdf-saves)
+
+### Course-note compatibility repairs
+
+1. **Indirect document metadata repair verified.** Direct clones the Info
+   dictionary into the candidate writer and retains the unmerged candidate
+   when deduplication would change metadata identities. The regression covers
+   shared references across Info and the catalog and distinct references with
+   equal values. The original 34-page course-note refusal now produces a copy
+   that passes every Direct check. The packaged retest verified the same
+   11,327-byte reduction and retained the source hash. Keep this case in the
+   coverage retest.
+2. **BOOX optional-layer recovery verified on a 65-page export.** Clean
+   current-revision preparation can omit an absent binding on recognized BOOX
+   annotations. The regression keeps a valid hidden layer, accounts for pinned
+   qpdf warnings at known missing references and verifies the entire graph
+   outside the approved omission. An unrelated field on the same annotation
+   blocks preparation. The generated Direct copy and the packaged 65-page
+   retry passed navigation, ordered geometry, all-page PDFium and PDF.js, and
+   the high-resolution, print and detail checks. The original and published
+   copy matched their recorded hashes. See the [completed timing](#direct-processing).
+3. **Direct recovers proven unused classic index entries.** A generated tagged
+   PDF with an unused zero-offset slot passed snapshot, all-page verification,
+   and batch recovery while retaining its tag tree. Direct refuses live references
+   to missing objects, including references from unreferenced objects or the tag
+   tree. The same proof now covers descending classic save chains. A seven-page
+   course PDF with 45 revisions passed packaged Direct in about 69 seconds and
+   shrank from 24.0 MB to 10.8 MB. Five alternating standalone PDF.js runs on
+   all seven pages used 1.8% less cold rendering CPU without crossing the
+   latency regression limit. This is below the 10% rendering-speed gate.
+   An alternate object definition still blocks repair,
+   including when it appears in an earlier revision. The extracted package
+   refused the authorized 14-page tagged PDF during review with re-export
+   guidance.
+4. **Direct handles a line ending at a proven classic object offset.** Clean
+   qpdf validation and independent agreement on recorded offsets are required.
+   A generated fixture verifies the exact prefix and rejects a more distant
+   offset. A one-page course PDF with 41 such offsets passed packaged Direct,
+   including both renderers, in about three seconds.
+5. **Bitmap review detects definite document-limit failures.** It adds the
+   minimum decoded bytes across pages at the selected paper size and DPI.
+   Review rejects when even grayscale images exceed the document budget and
+   offers a smaller preset or Direct. Runtime checks actual color and encoded size.
+
+Keep originals intact and record evidence for each repair. Use generated
+fixtures to establish general behavior, then repeat the approved notes corpus
+under the same scoring rules and audit the published copies. Missing source
+data stays a safe refusal when it cannot be independently recovered.
+
+### Performance plan
+
+Seven completed historical Direct jobs took 39–185 seconds. In the six longer
+jobs, all-page PDF.js and the PDFium high-resolution, print and detail stage
+together accounted for 61–75% of elapsed time. A two-page bitmap study trial
+reduced standalone PDF.js cold-render CPU from 2.750 to 0.204 seconds at matched
+content scale. That result covers one supported input and leaves native viewer
+speed and general coverage open. Use the historical evidence to choose where to
+measure first, then establish a fresh baseline on the current build.
+
+#### Baseline and targets
+
+1. Start with generated short, dense-vector, scanned and mixed controls. Add an
+   explicitly authorized example of the slow workflow and reserve an independent
+   untuned holdout. Freeze source/output hashes, code and tool identities, machine,
+   viewer settings and representative pages before comparing. Sample the first,
+   densest and representative lighter pages. Use at least three alternating,
+   fresh-process runs, extending to five for noisy or close results. Run the
+   optimizer and viewer measurements sequentially, with an idle machine.
+2. Time **Inspect PDF** separately, from file selection to the drawing report.
+   Distinguish opening and input checks from the page scan, including time to the
+   first page count. Compare process counts when page scanning dominates
+   opening and validation. Include startup, repeated parsing and total memory.
+   Measure **copy creation** from batch review through the
+   final usable result. Record review, job startup, transformation, each
+   verifier, publication and total job time. Distinguish a verified copy from
+   a reports-only result.
+   In a disposable native viewer profile, time opening to the first visible
+   page, moving through dense pages, cached revisits and actual 100% and 200%
+   redraws. Use request-to-visible time for page turns and record prefetched
+   draws separately. Freeze the slow operation as the primary viewing metric.
+   Record standalone cold-render CPU, preparation, memory and bytes separately.
+   Preserve raw samples, ranges and the slowest pages. See the
+   [native timing protocol](comparison.md#read-the-evidence).
+3. Set initial improvement targets of **25% less median end-to-end Direct job
+   time** on the dense workload and **30% and 100 ms less median native latency**
+   on the selected slow viewing operation. Compare Direct against the unchanged
+   Direct build. Compare a viewing treatment with the original and with the best
+   accepted exact copy when available. Use the existing sampled latency
+   no-regression limit of the greater of 10% or 50 ms and retain the applicable
+   cold CPU and preservation gates. Keep the short-PDF 30-second aspiration.
+   These targets guide development and leave [production acceptance](design.md)
+   in force.
+
+#### Inspection speed
+
+Two-page chunks scheduled across persistent readers reduced median inspection
+time on a generated 24-page vector document from 2.67 seconds with one process
+to 1.70 with two and 1.13 with four. On a generated 12-page annotation-heavy
+notebook, fixed page groups took 2.01 seconds with one process, 2.73 with two
+and 2.51 with four. All runs on a given input produced the same drawing report.
+
+Keep one inspection worker by default. Qualify chunk scheduling on longer PDFs
+whose page scan dominates startup and validation. Use one reader per worker,
+validate the source once, and recheck its hash after all pages. Restore page
+order and verify complete coverage before reporting success. Measure total
+memory and test worker failure and cancellation before enabling parallel scans.
+
+#### Viewing speed
+
+Start with the existing Letter 300 DPI bitmap preset on a supported, slow input.
+Compare at matched content scale and inspect every page on the holdout, including
+small marks at study and print scale. Check zoom, navigation and saved image
+integrity under the bitmap contract. Record which slow inputs were eligible and
+why the others were declined. If a frequently encountered unsupported feature
+blocks the users' slowest documents, investigate one narrowly scoped treatment
+after identifying the actual rendering cost. Require a separate opt-in contract
+and proof for retained features before any eligibility change. Resume vector
+work only after a profile identifies removable work with a plausible gain.
+
+#### Direct processing
+
+Profile a frozen release first. Screen PDFium worker count, PDF.js worker count
+and PDF.js chunk size independently on hash-verified original/copy pairs.
+Repeat the best setting in full Direct jobs against the unchanged default.
+Use paired runs and measure sampled process-tree memory as well as elapsed time.
+On annotation-heavy exports, independently omit optional inlining, deduplication
+or packing in research runs to measure each step's time and size contribution.
+Keep all source, candidate and publication checks for every full-job treatment.
+Apply the 25% median end-to-end target to the dense workload before promoting
+a performance change. Save raw results and incomplete rows in ignored run records.
+
+The 65-page BOOX export that timed out during candidate construction now
+completes with the smaller, verified packed snapshot. Direct reused the strict
+source inventory and found zero supported inlining opportunities. The extracted
+package finished in 12 minutes 23 seconds, reduced bytes by 12.6%, and used
+5.81 GiB of peak sampled process-tree working set. All 65 pages received fresh
+PDFium and PDF.js comparisons. The original and copy hashes matched the receipt.
+An earlier successful full rebuild took 19 minutes 37 seconds and saved another
+143,843 bytes. That build ran on Python 3.13.5. The snapshot retry ran on isolated
+Python 3.12.14 after the original interpreter became unavailable. These are
+observed results for one dense input. The broader same-runtime 25% median
+target remains open.
+
+Three alternating pairs on a separate 17-page PDF screened the build with
+buffered writes at medians of 16.44 seconds for the baseline and 15.19 seconds
+for the treatment. Every run passed Direct acceptance. On the 65-page retry,
+navigation, geometry and all-page PDFium checks were the largest remaining stage
+at about 350 seconds. Separate structural validation time from rendering before
+tuning workers for this workload.
+
+1. Split PDF.js timings into document loads, draws, pixel comparison, cleanup and
+   process restarts. Test a byte-equality fast path for identical pixel buffers
+   if comparison is material, with the current comparator handling differences.
+   Test bounded worker or chunk adjustments only if repeated loading, cleanup
+   or memory recovery dominates. Measure memory and retry cost with dense pages.
+2. Split PDFium timings by display, print and detail settings. Measure repeated
+   drawing across strips and, for Direct's single candidate, the temporary PNG
+   write/read round trip. Test in-memory paired comparisons or a whole-page
+   render under a measured memory cap only where the profile justifies it.
+   If independent print and detail renders dominate, compare one, two and four
+   workers against the same workload. Preserve strip fallback and
+   pixel-for-pixel equivalence at each setting.
+3. Land the smallest change that moves total time and passes the generated
+   regression matrix, current all-page and detail checks, and the holdout.
+   Verify exact page coverage, mismatch rejection, cancellation, cleanup, memory
+   bounds and exclusive publication. Reprofile after each accepted change.
+   Investigate transformation, packing or review only when the new breakdown
+   makes one of them a priority. Keep routine jobs free of viewer benchmarks.
+
+##### PDF.js worker tuning
+
+On six pages of the verified 65-page BOOX Direct pair, two trials per setting
+measured about 10.59 seconds for the existing worker and 9.18 seconds with
+fewer forced garbage collections and a copy-free input view when Node provides
+a full backing buffer. Loading both documents went from about 205 to 133 ms.
+Drawing accounted for about nine seconds in the baseline. Pixel comparison
+took under 10 ms. The tuned worker reproduced every comparison result in the
+full 65-page replay, which took 46.5 seconds.
+
+`PDF_PDFJS_BATCHED_GC=1` enables this experiment for Direct. It keeps document
+cleanup and pixel verification on every page. The worker forces garbage
+collection every four pages or sooner when V8 heap usage reaches half its limit.
+The opt-in result measures verification. The same-runtime end-to-end Direct
+promotion gate remains open.
+
+#### Gradual Rust migration
+
+The project chat *Rust Porting Comparison* recommends keeping the Python
+application and gradually moving measured CPU-bound work into Rust. Its
+illustrative 60-second job spends 10 seconds in Python code. Making that portion
+ten times faster brings the job to 51 seconds, a modeled 15% reduction. The
+potential gain depends on how much time the ported work actually consumes. In
+the measured 65-page Direct run above, navigation, geometry and PDFium together
+took about 350 seconds. Separate Python structure checks from PDFium drawing
+before prioritizing that stage for a port.
+
+A fresh verification replay on the same hash-checked pair passed all 65 pages
+in both renderers. Opening, inventory and structural checks took about 65 seconds,
+including 33 seconds for navigation and retained annotations. PDFium worker
+comparison took 27 seconds and PDF.js took 36 seconds. The separate 19-page
+graphics input was frozen before the replay finished. Its fresh packaged Direct
+run finished in about 20 seconds, saved about 31 kB, and passed both renderers on
+every page, along with geometry, navigation, print and detail. Navigation took
+16 ms and PDF.js took 11 seconds on that input.
+
+A Python call profile of the same dense original and copy found about 2.6
+million navigation value visits per side. Repeated Python type checks accounted
+for much of the profiled cost. The profiler adds overhead to those wall times.
+A focused Python change skips redundant type checks and uses the exact integer
+ratio for plain PDF integers. Three alternating runs with freshly opened readers
+reduced the dense pair's median navigation time from 58.6 to 52.5 seconds.
+Both builds produced the same signatures on the dense pair and the independent
+pair. The latter took about a millisecond in this isolated test. The 11% applies
+only to navigation. Even removing the entire 33-second navigation stage from
+the earlier verification replay would save less than 25% there. A Rust pilot
+still needs a component with a plausible gain in a complete Direct job, including
+data transfer.
+
+The first pilot targets flat numeric arrays, which cover ink coordinates and
+other navigation operands. `rust/navigation.rs` reduces decimal values to exact
+integer ratios and produces the same ordered SHA-256 digest as `Graph` in Python.
+The Python probe calls the library once per eligible array. Mixed arrays,
+references and values outside the bounded native range use the Python traversal.
+The pilot runs through a separate read-only command with explicit library
+selection. Production CLI, GUI and release packaging continue to use Python.
+
+```powershell
+cargo test --locked
+cargo build --release --locked
+$env:PDF_RUST_NAV_LIBRARY = (Resolve-Path target/release/pdf_navigation_pilot.dll).Path
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_rust_navigation.py'
+.\.venv\Scripts\python.exe tools/probe_rust_navigation.py INPUT.pdf --library $env:PDF_RUST_NAV_LIBRARY
+```
+
+Each probe alternates fresh-reader Python and hybrid passes and checks the full
+fingerprint and input hash. Its timings include the Python-to-Rust input transfer.
+Three alternating passes per generated input matched fingerprints on the
+compatibility matrix, interaction fixture and a 20-page ink fixture with 6,000
+annotations. On the ink fixture, the pilot sent 726,080 values in 12,020 arrays
+to Rust. Median fingerprint time after opening fell from 4.69 to 1.64 seconds.
+The two small fixtures differed by less than 0.1 ms. These are component
+measurements on generated inputs.
+
+Three alternating fresh-process rounds on the hash-verified 65-page BOOX pair
+and independent 19-page graphics pair preserved the full fingerprint in every
+pass. The median of the combined original and copy fingerprint times on the
+65-page pair fell from 71.98 to 63.44 seconds (11.9%). Rust was faster in two of
+three rounds. Each dense file used 147,606 native array calls for 688,778 numeric
+values, averaging fewer than five values per call. The 19-page pair took about a
+millisecond per round in both engines. Timing covers fingerprinting after open,
+including data transfer and any PDF objects resolved during fingerprinting.
+
+Keep this implementation in the read-only probe. The dense screen measured a
+navigation gain but leaves the full-job speed gate open.
+
+##### Direct review and snapshot profile
+
+On Python 3.13.18, pypdf 6.10.0 and qpdf 12.4.2, a fresh pass on the frozen
+65-page source spent 74.9 seconds in strict review and 179.9 seconds preparing
+the current-revision snapshot. Resolving and validating the source and candidate
+object inventories took 144.8 seconds wall time and 96.7 seconds of Python CPU.
+The graph proof took another 23.6 seconds outside the candidate reader and
+inlining screen. qpdf subprocesses took 79.0 seconds across both stages, mostly
+syntax checks and the rewrite. Tracked file reads, hashing and snapshot copying
+took about 3.2 seconds. Launch and preflight took about 1.6 seconds. Peak sampled
+process-tree working set was 2.97 GiB at 100 ms intervals.
+
+The snapshot passed the strict graph and stream proof for all 65 pages. Its
+recorded hash matched the saved file. Only the trailer update identifier differed
+from the earlier accepted copy. This replay measured preparation and did not run
+renderers. On the separate 19-page input, three fresh review passes took 29 ms
+median and required no snapshot. The two observed launch and preflight samples
+for that input were about 0.51 seconds each.
+
+A separate call profile attributed the dense review to pypdf's token dispatch,
+literal-string and name decoding, delimiter scans and buffer operations. The
+array reader accounted for 23.2 of the 130.8 profiled seconds, including its
+child calls. These timings include profiling overhead. A numeric-array lexer
+would accelerate only part of that parser work.
+
+Removing the entire measured inventory cost would save under 20% against the
+earlier 740-second full-job reference. That reference used a different Python
+runtime.
+
+A structural replay compared the reader retained after Direct review with the
+reader currently opened for final verification. Their active bindings,
+optional-layer handling, navigation and all 65 page-geometry signatures matched.
+The review open took 35.4 seconds and the fresh final open took 72.5 seconds in
+that pass. The replay closed each reader before opening the next and sampled
+2.45 GiB of peak process-tree working set. This single source-only pass isolates
+the extra open. It does not measure the time or memory of a full Direct job.
+
+Fresh and retained reader pairs matched navigation and all 65 geometry and
+resource signatures on the same hash-verified source and snapshot. Host CPU
+contention invalidated this replay for comparative timing.
+
+The Direct implementation now supports `optimize_quick(...,
+_reuse_snapshot_readers=True)` for experiments on eligible classic incremental
+snapshots. It binds both readers to the reviewed source and verified snapshot
+hashes, checks navigation and geometry, then releases the readers before PDFium.
+Normal CLI, GUI and recovery jobs continue with the default path. A matched,
+idle full-job comparison still needs to establish the 25% speed target and
+measure process-tree memory before adoption.
+
+##### Batched Rust token decoder
+
+The Rust DLL also decodes complete PDF names and literal strings in bounded
+batches. The probe sends token spans observed by the strict reader and compares
+each decoded byte payload with pypdf 6.10.0. pypdf still handles character
+encoding, object construction and document validation. The probe records tokens
+that exceed the limits or use unsupported syntax as Python-only. It binds both
+the input PDF and the DLL to the parity report by SHA-256.
+
+The compatibility matrix, the interactive fixture, a qpdf-packed matrix with
+compressed objects and the authorized independent 19-page holdout produced
+6,867 matching token payloads. Separate regressions cover malformed frames,
+escaped characters, nested literals, octal bytes and declined tokens in the
+same batch. These are correctness checks. Before using native payloads in the
+strict reader, prove that a batched handoff preserves parser warnings, stream
+positions and fallback behavior on the supported inputs.
+
+```powershell
+cargo test --locked
+cargo build --release --locked
+$env:PDF_RUST_NAV_LIBRARY = (Resolve-Path target/release/pdf_navigation_pilot.dll).Path
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_rust*.py'
+.\.venv\Scripts\python.exe tools/probe_rust_tokens.py INPUT.pdf --library $env:PDF_RUST_NAV_LIBRARY
+```
+
+##### Windows probe executable
+
+`pdf-rust-probe.exe` runs the two read-only probes from a repository checkout.
+The executable contains the native code and starts a persistent Rust worker
+for each probe. Python provides the PDF reader, parity checks and JSON reports.
+Double-click `target/release/pdf-rust-probe-gui.exe` to choose a PDF, run either
+probe, view its results or copy the JSON report. The GUI uses Python with Tkinter.
+Set `PDF_PYTHON` to a working project interpreter when the default `.venv`
+interpreter is unavailable. A sibling `pdf-rust-probe-gui.python-path` file can
+also select the local interpreter, with relative paths based on the executable's
+directory.
+
+```powershell
+cargo build --release --locked
+.\target\release\pdf-rust-probe-gui.exe
+.\target\release\pdf-rust-probe.exe navigation INPUT.pdf --repeats 3
+.\target\release\pdf-rust-probe.exe tokens INPUT.pdf
+```
+
+Six balanced rounds on generated inputs matched every navigation and token
+payload fingerprint. The timings include the transfer into and out of Rust.
+
+| Component | Python | Rust DLL | Rust EXE |
+| --- | ---: | ---: | ---: |
+| Navigation fingerprint after opening the 20-page ink PDF | 2.083 s | 0.726 s | 0.925 s |
+| Decode 37,908 captured name and literal-string tokens in 11 batches | 38.49 ms | 24.23 ms | 13.12 ms |
+
+Each native navigation pass processed 12,020 arrays. The token test started
+with captured byte spans from three generated PDFs. The table excludes PDF
+opening and worker startup. The two observed worker startups took 15–35 ms.
+These component results leave the end-to-end Direct speed and memory gates open.
+
+##### Rust-backed Direct optimizer
+
+The Windows GUI `pdf-viewing-optimizer-rust.exe` runs the full viewing-copy
+application. Choose **Direct lossless cleanup** with the adaptive optimizer to use
+the Rust backend. The CLI defaults to the same profile. The launchers enable
+the sibling Rust library for the existing reviewed workflow and record its
+SHA-256 and ABI in the Direct acceptance context. Reports count the Form calls,
+ink bodies and numeric arrays processed by Rust. The regular release launchers
+keep their existing defaults.
+
+```powershell
+cargo build --release --locked --lib --bin pdf-viewing-optimizer-rust --bin pdf-viewing-optimizer-rust-cli
+.\target\release\pdf-viewing-optimizer-rust.exe
+.\target\release\pdf-viewing-optimizer-rust-cli.exe INPUT.pdf OUTPUT.pdf
+```
+
+Keep `pdf_navigation_pilot.dll` alongside the executables. Use the project
+Python environment for the GUI, PDF object parsing and writing, and the original
+validation and publication stages. `PDF_PYTHON` or a sibling `.python-path`
+file selects a different interpreter. Rust handles complete supported Form
+call streams and ink body signatures, plus numeric array hashing during
+construction and verification. The existing Python paths handle other content.
+Direct still requires qpdf, all-page PDFium and PDF.js, print and detail checks.
+
+Two alternating pairs of complete jobs on a generated two-page ink fixture
+produced identical output sizes and passed every exact check. Median elapsed
+time was 14.46 seconds for standard Direct and 11.52 seconds for Rust-backed
+Direct. Individual standard runs took 16.67 and 12.25 seconds. Rust runs took
+11.56 and 11.48 seconds. The authorized 19-page holdout also produced a smaller
+copy and passed all existing gates with the Rust backend. These workloads
+establish integration and a measured speed gain on the generated fixture.
+The dense end-to-end speed and memory qualification remains open.
+
+##### flpdf library screen
+
+An isolated flpdf 0.10.0 build with repair disabled matched qpdf's active
+cross-reference bindings and pypdf's object identities and types on six generated
+inputs, including object streams and a classic incremental save. Six alternating
+passes on the generated ink fixture put the median inventory time at 97 ms for
+flpdf, including process startup, and 1.27 seconds for pypdf. The workload
+resolves active objects and checks their identities and types. It leaves graph
+value parity, signature and warning policy, and end-to-end Direct performance
+open. Target read-only graph inventory and verification before replacing any
+production writer.
+
+In the separate packing screen, flpdf retained exact decimal values and packed
+the ink fixture in 188 ms median versus 321 ms for the pinned qpdf, with an
+output about 1.3% larger. With ordinary stream compression enabled, the library
+gave an empty uncompressed stream a Flate filter and wrote no zlib payload.
+Direct's strict stream proof rejected it. Stream-preserve mode passed the
+precision, interactive and original compatibility fixtures. The interactive
+copy also passed every page in PDFium and PDF.js and the print and detail checks.
+Rewriting the previously packed matrix hit the same unreferenced-object refusal
+as the qpdf control. Keep the pinned writer for production and retain the
+independent preservation checks in future trials.
+
+##### Optional flpdf packing
+
+The `flpdf-pack` feature builds `pdf-rust-packer.exe` and enables it in the
+Rust optimizer launchers for adaptive Direct and Bitmap. It also enables
+`zlib-rs` for Bitmap image compression. Keep the packer and
+`pdf_navigation_pilot.dll` next to the full optimizer EXE. A developer can also
+set `PDF_RUST_PACKER` to the packer's absolute path when running the Python
+optimizer and set `PDF_RUST_BITMAP_DEFLATE` to the library's absolute path to
+select the compressor. The regular qpdf launchers retain their existing defaults.
+
+```powershell
+cargo build --release --locked --features flpdf-pack
+.\target\release\pdf-viewing-optimizer-rust.exe
+```
+
+The packer disables filtering for empty streams and streams its output to an
+exclusive file. Both modes require a smaller intermediate and independent
+verification before selecting it. They fall back to qpdf on a declined native
+candidate and record the selected packer, rejected attempts and tool identity.
+Bitmap retains its PDFium rasterization and existing image and placement checks.
+The lossless compressor uses the existing level 6 and must pass the independent
+decoded-image hash check. Its input is the RGB or grayscale bytes from the same
+rasterization step.
+
+Preserving the empty streams fixed the original compatibility-matrix failure.
+For the generated two-page ink Direct fixture, flpdf-produced outputs passed all
+checks and were 3.2% larger than the qpdf-packed control. A speed gain in the
+packing step did not repeat consistently across whole-job comparisons. Keep the
+packer experimental while the dense Direct qualification remains open.
+
+In ten alternating compression passes on each of two generated raster buffers,
+the median time fell from 48 to 24 ms for 8.4 MB of grayscale data and from 108
+to 53 ms for 25.3 MB of RGB data. Every stream decoded to the original bytes.
+On a two-page Letter 300-DPI control, Bitmap creation medians were 1.43 seconds
+with the regular path and 1.39 seconds with both Rust components. The Rust copy
+was 2.6% smaller, with identical decoded image bytes and exact PDFium and PDF.js
+comparisons between the copies.
+
+In the same two-page control at PDF.js width 1404, the sum of the per-page
+median cold-render CPU times was 516 ms for the original vector PDF, 328 ms for
+standard Bitmap and 281 ms for the Rust-compressed Bitmap. Three render passes
+per page were alternated. Earlier pack-only tests with identical encoded images
+showed order and run variance. Together these checks support the Bitmap rendering
+benefit on the generated vector-heavy input. They leave a reproducible
+compressor-specific viewer speedup open. Both versions use the same format and
+viewing engine.
+
+##### BOOX Bitmap qualification
+
+The Rust-enabled Bitmap build rasterized 49,009 visible handwriting annotations
+on the authorized 65-page BOOX snapshot. A5 at 300 DPI produced a verified
+13.7 MB copy from 213.9 MB. After the resource-check and cloning changes, the
+same input produced identical decoded pixels and placement on all 65 pages.
+Recorded creation time fell from 657 to 127 seconds across these two runs.
+
+Bitmap reports include elapsed time for source checks, drawing inspection,
+writer preparation, rasterization, packing and saved-file verification. The
+65-page replay completed in 121 seconds with identical decoded pixels and
+placement. Source checks took 49.5 seconds and drawing eligibility and retained
+feature checks took 40.2 seconds. Rasterization and image encoding took 25.2
+seconds, packing took 1.5 seconds and saved-file verification took 3.0 seconds.
+Profile strict parsing, qpdf validation and drawing inventory separately before
+choosing the next Rust change. A 12-page PDFium probe reproduced all reference
+image hashes while sharing an open document for groups of four pages. This
+saved about 0.25 seconds of opening and closing time. Bitmap continues to open
+PDFium per page.
+
+Three alternating PDF.js pairs at matched content scale measured the two pages
+with the most ink annotations. Summed median cold-render CPU fell from 2.265
+seconds on the Direct input to 0.141 seconds on the study copy. Summed median
+cached-draw wall time fell from 264 to 30 ms. This qualifies the measured pages
+and preset. Native-viewer timing and human reading review remain separate.
+
+1. **Profile the current build.** Keep Windows beta qualification, incremental
+   save coverage and routing in the existing queue. On frozen short and dense
+   inputs, time Python parsing, object-graph walks, stream analysis and candidate
+   construction separately from qpdf, PDFium, PDF.js and browser work. Include
+   startup, data transfer and peak sampled process-tree memory. Pick one
+   Python-owned hotspot with enough measured cost to move a whole job.
+2. **Prototype one read-only component.** Start with the measured candidate
+   among structure inventory, ordered geometry signatures or stream eligibility.
+   Define its inputs, results and refusal behavior against the current Python
+   implementation. Run the Rust component behind an optional interface on an
+   experimental branch. Batch the work across the interface and measure the cost
+   of crossing it. Exercise parity on the generated matrix and an authorized
+   untuned holdout before using the component to select any viewing copy.
+3. **Qualify a hybrid build.** Run fresh alternating full Python and hybrid jobs
+   on matching source hashes and pinned runtime versions. Record stage and
+   end-to-end time, startup, process-tree memory, output bytes, refusals and
+   supported coverage. Require the existing 25% median end-to-end Direct target
+   on the dense workload before changing the default for speed. Preserve storage
+   savings and supported coverage on the qualification set. Apply the existing
+   viewing-latency gate separately at matched content scale. Require the
+   [production acceptance rules](design.md), including
+   exact geometry, navigation and rendering, source protection, cancellation,
+   cleanup, budgets and exclusive publication. Keep the Python path for rollback
+   and use it for unsupported Rust inputs or component failures when the existing
+   input and budget rules permit. Bind the selected implementation and version to
+   the verification receipt.
+4. **Expand one proven component at a time.** Consider stream manipulation,
+   resource deduplication or revision-aware preprocessing only after profiling
+   shows material remaining cost. Each slice earns its own paired results,
+   regression checks and package qualification. Reuse the existing Rust BOOX
+   converter work through [P18](#p18-boox-note-to-vector-pdf-pipeline) and its
+   tablet-fidelity gate. Keep Python orchestration, the Windows GUI, reporting and
+   the existing PDF engines during these pilots. Revisit orchestration, packaging
+   or the GUI when measured startup, deployment or maintenance costs justify a
+   separate change.
+
+### Vector study research protocol
+
+Use this protocol after the [current queue](#current-work-queue) identifies a
+specific cost worth pursuing. Use the annotation-heavy notebook and verified
+Direct control already selected for the trials. Use dense, middle-ranked and
+light pages to screen feasibility. Keep the first page as a regression for the
+known placement discrepancy. Vector study must preserve required search and
+navigation. The bitmap contract covers a separate input subset.
+
+Use the document-independent `--selective-pages` research recipe for exact
+selection. It derives groups from each input and restores a failed page before
+packing. [Direct qualification](quick-lossless-plan.md#existing-boox-pdf-storage-qualification-p19)
+documents the exact checks and verified fallback. Use the earlier dense-page
+experiments as regression cases. Any bounded-appearance treatment still needs a
+general transformation and independent qualification.
+
+The first bounded-appearance follow-up uses a single retry. Attribute failing
+pixels to conservative original stroke bounds, keep every possible contributor
+as an individual annotation, and group the remaining consecutive spans. Leave
+the page in its original form if the reassembled candidate fails. Freeze the
+rule before evaluating untouched pages selected from the input by eligible stroke
+count. Use dense, middle-ranked and light pages. A pass on a page used to locate
+the failures demonstrates repair feasibility. It does not qualify the selector.
+
+Before building a full bounded-appearance candidate, use the independent check
+in `tools/vector_study_placement.py` on the saved placement operands and measure
+eligibility across the input. The research bound is at most 1/1024 of a pixel at
+576 DPI, expressed in physical PDF points. Keep source paths, clips, drawing
+order and retained content under their own structural checks. A geometric pass
+only qualifies a placement for rendering tests. It cannot replace the frozen
+appearance screen, protected-detail review or speed measurements.
+
+Build the structurally verified research candidate with
+`tools/vector_study_candidate.py`. It uses a distinct placement manifest, keeps
+native annotations at the explicit fallback positions, and verifies the packed
+file's saved operands, clips, drawing and retained navigation. Run a document
+screen against the original. Screen converted pages first, attribute failing
+pixels where possible, then allow one rebuilt candidate. Check the selected
+artifact on every page and include detail and layer checks on changed pages.
+Use Direct while research verification or performance evidence is open.
+
+The bounded-inline recipe may inline independently eligible source Form bodies.
+Verify the literal path, pen state, original clip, layer, order and the same
+bounded placement. Both grouping variants use the same appearance and timing gates.
+
+1. **Freeze inputs and scope.** Verify the source, normalized snapshot, accepted
+   Direct control and existing failed-exact Form-call candidate against their saved
+   hashes and code/tool identities. Reuse the completed control. Before rendering,
+   select a few dense pages and representative protected marks, and record the
+   quality and performance rules in a fresh ignored run directory. An earlier
+   exact failure remains recorded under its original policy.
+2. **Validate the study-copy quality gate on generated fixtures.** Reuse P16
+   [small-writing controls](#p16-c--calibrate-preservation-of-small-writing-before-simplifying-it)
+   and the static-ink structural proof. Use aligned local ink comparisons to accept
+   bounded edge changes and reject missing dots, thin image bars, changed clips,
+   reordered overlap, altered opacity, hidden-layer changes and lost links or OCR.
+   Calibrate and freeze the tolerances before judging the notebook. A whole-page
+   average cannot substitute for checks of the changed runs and smallest marks.
+3. **Screen the existing vector candidate before rebuilding.** Reuse the Form-call
+   candidate when its hashes and matching verifier evidence are available. Compare
+   the selected pages against the original, using PDFium and PDF.js, print mode
+   and detail crops. Independently check original path bodies, placement, clip,
+   compositing, layer membership, paint order and retained annotation positions.
+   Investigate differences outside the approved ink edges. Keep the accepted
+   Direct result if these screens fail. Sampled pages establish feasibility only.
+4. **Change the recipe only if the screen identifies a fixable gap.** Reuse
+   `annotation_ink.py` and the saved-run verifier. Group eligible consecutive
+   opaque appearances in place, preserving unsafe annotations as barriers. Move
+   eligible leading ink into page content only where the existing prefix proof
+   applies. Preserve image-backed marks and missing-appearance stamps in their
+   original positions. Use zero point removal. Preserve layer membership in the
+   first treatment. Evaluate an explicit freeze-visible-layers variant separately
+   only if active layer handling is shown to matter and visibility can be proved.
+5. **Qualify the benefit.** Once the screen passes, run whole-document structural,
+   appearance and detail checks under the frozen study policy. Review the changed
+   writing and protected marks. Compare against the accepted Direct control at
+   matched content scale. Preregister first visible page readiness for this
+   annotation-heavy workload, with cold drawing, cached revisits and detail redraw
+   as separate measurements. Use the P16-E starting gates of at least 10% lower
+   cold CPU and a first-visible gain of at least 10% and 50 ms, with its sampled
+   no-regression limits. Record size separately. If either quality or performance
+   fails, retain Direct and record the reason. Reserve full native timing for a
+   candidate that clears the cheaper structural, quality and standalone screens.
+6. **Integrate after qualification.** Define a distinct opt-in vector study
+   contract and recipe in `design.md`. Disclose loss of individual stroke editing
+   for converted ink at review. Bind the choice, source, normalization evidence,
+   output, renderer and policy to reports and recovery. Then wire the CLI, batch
+   review, GUI, help and package. Require an independent holdout for general
+   release qualification. Leave the slider for a later treatment whose range has
+   passed calibration.
+
+## P19: exact BOOX PDF compaction
+
+Qualify a PDF-only baseline before adding static annotation compaction; `.note`
+exports are optional references. The initial storage target is 110 MB for the
+selected notebook, never an acceptance override. Current production behavior
+remains defined by [design.md](design.md).
+
+1. Inventory unique streams, annotations (including image appearances), fonts,
+   OCR, metadata and unreachable objects, distinguishing encoded bytes from
+   estimated object overhead. Bind original/snapshot/output hashes and tool/code
+   identities in ignored private evidence. Qualify normalization and existing
+   Direct against the original first. Adaptive Direct uses the verified
+   current-revision normalizer for supported NeoPdf index warnings and
+   incremental saves. It preserves the original history, requires a full graph
+   and stream proof for the temporary snapshot, and compares the final copy
+   against the original. The separate index-warning-only helper still rejects
+   incremental history. Independent real-document holdout and general release
+   qualification remain open.
+2. Only if needed, compact consecutive eligible opaque annotation runs at their
+   original array positions. Retain missing-appearance stamps, image annotations,
+   highlights, comments and protected objects as ordering barriers. Reuse existing
+   eligibility, placement, clipping, layers and original Form calls. Flatten only
+   under the existing leading-prefix safeguards. Prove resources unreachable before
+   removal. Require at least 10% additional storage reduction over normalized Direct
+   before introducing this treatment into the product.
+3. Extend saved-file manifest checks for explicitly proved run containers; verify
+   every original body, state, placement, clip, layer, order and retained annotation
+   identity independently. Add negative controls for dots, image fraction bars,
+   overlap, clips, layers, OCR, links and shared resources. Require exact all-page
+   PDFium/PDF.js plus high-resolution, print and detail checks. Qualify the selected
+   notebook; another explicitly selected real-document holdout is required for
+   general release qualification.
+4. Expose only the qualified path. If compaction is needed, add default-off
+   `static_ink=False` through API/CLI and a GUI option explaining loss of individual
+   stroke editing in the copy. Restrict it to Direct/adaptive PDF inputs, with a
+   distinct acceptance/recovery identity and counts/reasons/coverage in reports.
+   Preserve existing modes. Normalization alone meeting the goal takes precedence
+   over building this extra treatment.
+5. Align Direct plan, preservation contract, GUI help and packaging; run focused
+   and full regressions, generated interaction checks, package-byte verification
+   and fresh GitHub CI before release. No rasterization, point reduction, rounding,
+   brush reconstruction, OCR removal or image downsampling is included.
+
+This is an ordered implementation plan, not a qualification claim. Private run
+status and source paths remain under ignored `audit-output/`.
+
+The internal `direct-static` research recipe and
+`tools/qualify_static_ink.py` implement the generated-fixture stage of P19.
+They retain annotation-array barriers and reconstruct saved run programs from
+original appearances, with controls for altered clips, dots/images, OCR, links,
+layers, pen states and protected references. The runner qualifies ordinary Direct
+first, then measures extra static-run savings against the same original. This
+does not expose the conditional public option or complete real-document acceptance.
+The second real-document holdout is deferred at the user's request; general-release
+qualification remains open. See the [Direct plan](quick-lossless-plan.md#existing-boox-pdf-storage-qualification-p19).
 
 ## Fresh-agent handoff for P16/P17
 
-An agent can start these tracks without the preceding chat. Read `AGENTS.md`,
-this roadmap's current-priority paragraph and relevant P16/P17 phases, then
-[design.md](design.md), [testing.md](testing.md), and
+Start with [the current queue](#current-work-queue) and the requested milestone.
+Read [design.md](design.md), [testing.md](testing.md), and
 [comparison.md](comparison.md#read-the-evidence) before changing transformations
-or collecting research measurements. P16/P17 are plans, not shipped capabilities.
-P16-A's legacy opacity repair remains required until its stated exit is proved;
-P17's source inspection and compiler probes did not run recognition or compile notes.
+or collecting research measurements. For P16, check the recorded opacity and
+small-writing controls before resuming. For P17, the source inspection and
+compiler probes establish setup feasibility only.
 
 ### Locate inputs and establish the current checkout
 
@@ -150,8 +950,8 @@ P17's source inspection and compiler probes did not run recognition or compile n
 
 | Request being continued | First deliverable | Stop/advance condition |
 | --- | --- | --- |
-| Existing optimizer/direct-mode work | Follow the current P13/P14 priority and inspect their actual outstanding evidence | Do not replace these tasks with a new feature just because P16/P17 appear later in the roadmap |
-| Approximate coordinate/point-reduction work | P16-A: reconstruct the inherited-mask case, add a failing regression, repair the shared eligibility boundary | Focused and full tests pass and the altered transparent result cannot publish; then begin P16-B/C before the simplifier |
+| Existing optimizer and Direct work | Start from the [current queue](#current-work-queue) and the [Direct plan](quick-lossless-plan.md) | Use the relevant milestone exit criteria for explicitly requested P13/P14 work |
+| Approximate coordinate or point reduction | Apply the vector decision in the [current queue](#current-work-queue), then check the relevant P16 controls | Advance only with a measurable target and the required opacity, quality and speed evidence |
 | Notes-to-LaTeX research | P17-A/B: inspect the companion, write the transcription contract, and qualify one recognition backend on generated/reference cases | Preserve source coverage and distinguish recognizer output from a compiling skeleton; a known-source TeX smoke under P17-D may be developed independently |
 | BOOX `.note` conversion | P18-A through P18-E: strict vector fork, bounded archive preflight, note_to_pdf adapter, Direct optimization, and reference qualification | P18-A through P18-C complete; P18-D in progress (sampled comparison complete; independent all-page fidelity acceptance gate remains open); separate conversion contract documented in design.md |
 | Public experimental option | Implement the relevant qualified research treatment first | P16-G or P17-F is conditional; no new public mode or automatic default is needed to start research |
@@ -1484,8 +2284,9 @@ Do not run other heavy checks alongside browser measurements.
 
 ## Ordered delivery checklist
 
-All items below are planned/open until their exit evidence is recorded here.
-Suggested module names above do not imply implemented APIs.
+This checklist records milestone status and exit criteria. Follow the
+[current work queue](#current-work-queue) for priority. An open item closes
+when its required evidence is recorded.
 
 - [x] **P0 — Review complete comparison evidence (completed 2026-10-21).** Repeated per-operation results,
   independent functions/appearance and local width review; timeouts and unfinished

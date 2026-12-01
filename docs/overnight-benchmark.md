@@ -39,7 +39,9 @@ small-writing/semantic acceptance and real-document holdout review remain open.
 
 ## Run locally
 
-Install comparison dependencies once, in this checkout's environment:
+Create the project environment with the
+[development setup](../README.md#develop-and-package), then install comparison
+dependencies from the checkout root:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-comparison.txt

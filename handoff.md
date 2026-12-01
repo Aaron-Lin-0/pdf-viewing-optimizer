@@ -26,8 +26,8 @@ hashes and validate their own report contract before showing converted results.
 Note checkpoints are separate schema 3; incomplete jobs restart conversion and
 prior note conversion evidence is not reused. See the BOOX guide for setup.
 
-Local validation: 327 tests completed successfully with three skips; lint and
-package-byte verification passed. Native mixed-selection/review and a complete
-mixed GUI batch passed. All controls fit at 900x780 and 760x650. The renderer is
-still supplied externally; P18-D tablet fidelity remains open. No GUI changes
-were committed or pushed during this implementation.
+At the mixed-GUI integration checkpoint, 327 tests ran with three skips. Lint,
+package-byte verification, native mixed-selection review and a complete mixed
+GUI batch passed. All controls fit at 900x780 and 760x650 in that check.
+Current release qualification is tracked in the
+[roadmap](docs/roadmap.md#current-work-queue).

@@ -28,11 +28,10 @@ def reader_for(path):
         raise ValueError(f'Not a readable PDF; the file may be damaged or incomplete ({exc}).') from exc
 
 
-def _repair_layer_references(reader):
+def _missing_layer_references(reader):
     valid={(n,g) for g,rows in reader.xref.items() for n,offset in rows.items()
            if n and offset>0 and not reader.xref_free_entry.get(g,{}).get(n,False)}
     valid.update((n,0) for n in reader.xref_objStm)
-    missing=set()
     for page in reader.pages:
         for ref in (page['/Annots'] if '/Annots' in page else []):
             annot=ref.get_object();oc=annot.get('/OC')
@@ -40,7 +39,11 @@ def _repair_layer_references(reader):
                 if not (oc.generation==0 and oc.idnum in {-1,0,1738407840} and
                         (annot.get('/Name')=='/#ONYX-STROKE' or '/onyxtag' in annot)):
                     raise ValueError(f'Unrecognized broken layer reference {(oc.idnum,oc.generation)}; transformation blocked.')
-                missing.add((oc.idnum,oc.generation))
+                yield annot, (oc.idnum, oc.generation)
+
+
+def _repair_layer_references(reader):
+    missing={identity for _, identity in _missing_layer_references(reader)}
     for n,g in missing:
         reader.resolved_objects[g,n]=NullObject()
     reader.missing_optional_content=sorted(missing)
@@ -125,12 +128,15 @@ class Graph:
             key = (obj.idnum, obj.generation)
             if key in self.pages:
                 return ('page', self.pages[key])
-        obj = self.resolve(obj, optional)
+            obj = self.resolve(obj, optional)
+        if type(obj) is NumberObject and not hasattr(obj, 'exact_decimal'):
+            return ('number', (int(obj), 1))
         if obj is None or isinstance(obj, NullObject):
             return ('null',)
         if not isinstance(obj, (dict, list, tuple)):
             if isinstance(obj,(NumberObject,FloatObject)):
-                return ('number',format(Decimal(str(obj)).normalize(),'f'))
+                value = obj.exact_decimal if hasattr(obj, 'exact_decimal') else Decimal(str(obj))
+                return ('number', value.as_integer_ratio())
             if isinstance(obj, bytes):
                 return ('bytes', hashlib.sha256(obj).hexdigest())
             return (type(obj).__name__, str(obj))
@@ -141,31 +147,36 @@ class Graph:
             return self.memo[identity][1]
         self.active[identity] = len(self.active)
         if isinstance(obj, dict):
-            skip = {'/Length', '/Filter', '/DecodeParms'} if isinstance(obj, StreamObject) else set()
-            filters=self.resolve(obj.get('/Filter',[])) if isinstance(obj,StreamObject) else []
+            is_stream = isinstance(obj, StreamObject)
+            skip = {'/Length', '/Filter', '/DecodeParms'} if is_stream else set()
+            filters=self.resolve(obj.get('/Filter',[])) if is_stream else []
             filters=filters if isinstance(filters,list) else [filters]
             if any(self.resolve(f) in {'/DCTDecode','/JPXDecode','/JBIG2Decode','/CCITTFaxDecode'} for f in filters):
                 skip.discard('/DecodeParms')
             fields = tuple((str(k), self.value(v, k == '/OC'))
                            for k, v in sorted(obj.items()) if k not in skip)
-            if isinstance(obj, StreamObject):
+            if is_stream:
                 result = ('stream', hashlib.sha256(obj.get_data()).hexdigest(), fields)
                 if hasattr(obj, 'decoded_self'):
                     obj.decoded_self = None
             else:
                 result = ('dict', fields)
+            digest = hashlib.sha256(repr(result).encode()).hexdigest()
         else:
-            result = ('array', tuple(self.value(v) for v in obj))
+            digest = self._array_digest(obj)
         del self.active[identity]
-        digest = hashlib.sha256(repr(result).encode()).hexdigest()
         self.memo[identity] = (obj, digest)
         return digest
 
+    def _array_digest(self, obj):
+        return hashlib.sha256(repr(('array', tuple(self.value(v) for v in obj))).encode()).hexdigest()
 
-def navigation_fingerprint(reader, excluded_ink=None):
-    graph = Graph(reader)
+
+def navigation_fingerprint(reader, excluded_ink=None, *, _graph_type=Graph,
+                           _omit_catalog=(), _omit_page_fields=()):
+    graph = _graph_type(reader)
     root = reader.trailer['/Root']
-    if '/OCProperties' in root:
+    if '/OCProperties' in root and '/OCProperties' not in _omit_catalog:
         groups=graph.resolve(root['/OCProperties'].get('/OCGs',[]))
         refs=[(g.idnum,g.generation) for g in groups if isinstance(g,IndirectObject)]
         if len(refs)!=len(set(refs)):
@@ -188,7 +199,7 @@ def navigation_fingerprint(reader, excluded_ink=None):
     outlines = root.get('/Outlines')
     toc = outline(graph.resolve(outlines).get('/First')) if outlines else ()
     outline_root=graph.value({k:v for k,v in graph.resolve(outlines).items() if k not in {'/First','/Last'}}) if outlines else None
-    catalog = graph.value({k: v for k, v in root.items() if k not in {'/Pages', '/Outlines'}})
+    catalog = graph.value({k: v for k, v in root.items() if k not in {'/Pages', '/Outlines', *_omit_catalog}})
     retained = []
     seen_annotations = set()
     for index, page in enumerate(reader.pages):
@@ -208,7 +219,8 @@ def navigation_fingerprint(reader, excluded_ink=None):
             items.append(graph.value(annot))
         retained.append(tuple(items))
         graph.memo.clear()
-    labels = tuple(graph.value({k:v for k,v in page.items() if k not in {'/Parent','/Contents','/Resources','/Annots'}})
+    excluded_page_fields = {'/Parent', '/Contents', '/Resources', '/Annots', *_omit_page_fields}
+    labels = tuple(graph.value({k:v for k,v in page.items() if k not in excluded_page_fields})
                    for page in reader.pages)
     trailer=graph.value({k:v for k,v in reader.trailer.items()
                          if k not in TRAILER_STORAGE_KEYS | {'/Root','/Info','/Encrypt'}})

@@ -1,18 +1,54 @@
-PDF optimizer
+PDF Viewing Optimizer
 
-Extract the ZIP and keep its scripts and launchers together. Originals and
-existing output/report files are never overwritten. Encrypted PDFs and PDFs
-with signatures or signature fields are rejected.
+Start here on Windows
 
-Supports vector, bitmap/scanned, and mixed pages. Image data is preserved without
-resampling or recompression to a lossy format. Drawing-call optimizations target
-recognized BOOX structures; other PDFs can benefit from verified object/storage
-compression, but a smaller file is not necessarily faster to draw.
+1. Download the Windows ZIP from GitHub Releases and choose Extract All.
+2. Install Python 3.10 or newer and Node.js 22.13 or newer. Run
+   Setup Dependencies.cmd in the extracted folder and wait for Setup complete.
+3. Open Create Viewing Copies.cmd. Drop PDFs into the window or choose files.
+   Select Bitmap study copy (pages as images) for
+   supported notes you primarily read at normal zoom. Leave Direct lossless cleanup
+   selected when you need searchable text, sharp zoom or editable annotations.
+4. Select Review and run… Check the planned destinations, then select Start batch.
+5. Use Open PDF for a saved copy or Open report for a reports-only result.
+   If no copy was saved for a file, keep using the original.
 
-Direct optimization (no benchmarks): default Windows and drag-and-drop mode
+Choose a mode
 
-Choose Direct optimization (no benchmarks) in Create Viewing Copies.cmd, or run:
-  python optimize_pdf.py "input.pdf" --viewing-copy --viewing-profile quick
+  Direct lossless cleanup is the default. It makes a smaller copy when preservation checks pass.
+  Thorough optimization (compare viewing speed) takes longer to test how quickly copies draw.
+  It requires Firefox or Zen.
+  Bitmap study copy (pages as images) is experimental. It turns supported handwriting
+  or scans into images. Zoom and print detail are limited, and the copy can be larger.
+
+  Skip verification (save an unverified PDF) is available in all GUI modes.
+  Thorough runs the selected optimizer once and skips its benchmarks. Open the
+  unverified PDF and compare it with the original before use.
+
+Original PDFs and existing results are protected from overwrites. Keep the
+extracted scripts and launchers together.
+
+Experimental bitmap study copies
+
+Start with US Letter and 300 DPI. A3, A4, A5, A6, ISO B5, US Legal and US Tabloid
+are also available. Original size keeps the source page dimensions. Higher DPI
+shows finer detail and can make larger files. If review says a page is too large,
+choose a smaller paper size or a lower DPI.
+
+Compare equations and small marks with the original before using the copy.
+For fonts or searchable text, explicitly select Flatten text in the copy or add
+--study-flatten-text. Visible text becomes pixels and the copy loses text search,
+selection, copying and OCR. Visible standard Ink and recognized BOOX handwriting
+become pixels, with individual stroke editing and layer switching lost in the copy.
+Links, comments, forms, hidden layers and positional bookmarks are unsupported.
+Flat and nested whole-page bookmarks, labels, attachments and metadata are retained.
+
+  .\.venv\Scripts\python.exe optimize_pdf.py input.pdf study.pdf --viewing-copy --viewing-profile bitmap --study-paper letter --study-dpi 300
+
+Direct lossless cleanup
+
+Choose Direct lossless cleanup in Create Viewing Copies.cmd, or run:
+  .\.venv\Scripts\python.exe optimize_pdf.py "input.pdf" --viewing-copy --viewing-profile quick
 
 Runs one chain of exact supported handwriting inlining, safe deduplication,
 current-document cleanup and lossless qpdf packing. Retains useful transformations
@@ -20,15 +56,20 @@ without exhaustive optimizer comparisons or rendering-speed benchmarks. A smalle
 copy must pass geometry/navigation, exact all-page PDFium/PDF.js and
 high-resolution/print/detail checks. Live annotations remain editable. Unreachable
 editor/recovery objects may be omitted from the separate copy; originals stay intact.
+For verified Fast Web View PDFs with classic tables or cross-reference streams, verifiable appended saves
+and supported NeoPdf exports, Direct verifies a temporary snapshot first. The original
+keeps its save history. Final checks compare the copy against the original PDF.
 Thirty seconds is aspirational, not an acceptance gate or reason to remove useful
 transformations. Processing time varies; faster viewing is not measured or promised.
-Unsupported/unresolved preservation produces reports only. No browser is launched;
-native-browser development qualification remains pending in this environment.
+Input review can reject unsupported files before processing. If preservation
+checks cannot pass, the run can produce reports only. Direct does not launch a
+browser. See docs/roadmap.md for the separate browser and Windows release checks.
 
 Direct setup needs pypdf 6.10.0, pypdfium2 5.14.0, Pillow 12.3.0, Node/PDF.js 6.4.299
-and bundled qpdf 12.4.2. Run "Setup Dependencies.cmd" --quick for this subset;
-without the argument setup installs thorough dependencies too. Direct mode needs
-neither PyMuPDF nor a browser. In the GUI Alt+M selects mode. Engine/worker/parallel
+and bundled qpdf 12.4.2. Run & '.\Setup Dependencies.cmd' --quick in PowerShell
+for this subset. Without the argument setup installs Thorough dependencies too.
+Direct mode needs neither PyMuPDF nor a browser. In the GUI Alt+M focuses the mode
+selector. Engine/worker/parallel
 controls apply to thorough mode; direct verification uses up to two workers.
 
 For compression only, add --viewing-optimizer qpdf with the quick profile. That
@@ -37,12 +78,11 @@ and performs no page rendering. It may save considerably less space than inlinin
 Direct jobs restart after interruption. Completed recovery validates profile,
 policy/code/tool/renderer identities and source/output hashes. Profiles stay isolated.
 
-Thorough viewing copy (existing CLI/API default; measured rendering cost)
+Thorough viewing copy (default when CLI/API viewing-copy mode is enabled)
 
 After extracting the ZIP, open Setup Dependencies.cmd once. It creates a private
-.venv and installs the pinned Python and PDF.js packages. Python 3.10+, Node.js
-22.13+ and Firefox/Zen must already be installed; missing components are explained
-without changing any PDF. All launchers prefer the private environment afterward.
+.venv and installs the pinned Python and PDF.js packages. Python 3.10+ and Node.js 22.13+ must already be installed. Firefox or Zen is
+needed only for Thorough optimization. All launchers prefer the private environment afterward.
 In a Git checkout, Update PDF Viewing Optimizer.cmd performs a clean fast-forward
 pull and reruns setup. It stops when local changes exist. Extracted releases must be
 updated by installing a newer release into a separate folder.
@@ -57,7 +97,8 @@ and use the same preservation, timing and publication gates. Stop after current 
 skips queued files. Each run keeps its accepted copy, reports and checkpoint in one
 adjacent NAME.optimized-YYYY-MM-DD folder. Same-day repeats use -2 and higher rather
 than overwriting, so loose artifacts do not accumulate beside the original.
-Failures and no-improvement results do not stop later files.
+Failures and reports-only results do not stop later files. The final summary
+shows what happened to each file and how to find its copy or report.
 The reviewed source hash is rechecked at child startup and before publication.
 Interrupted jobs reuse only exact completed generation, preservation and timing
 stages from the checkpoint inside that run folder. Final browser acceptance and publication
@@ -66,10 +107,13 @@ When an updated export replaces the PDF at the same path, Direct can reuse the
 144-DPI PDFium comparison for unchanged pages from recent adjacent checkpoints.
 Each revision gets a separate output. Keep the prior run folder for reuse.
 It checks required components before selection. Keyboard shortcuts: Alt+S setup,
-Alt+O optimizer, Alt+P choose PDFs, Alt+I inspect drawing opportunities, Alt+G parallel generation, Alt+T stop after current, Ctrl+L activity log. Long paths remain
+Alt+O optimizer, Alt+P choose files, Alt+R review, Alt+I inspect drawing
+opportunities, Alt+G parallel generation, Alt+T stop after current, Ctrl+L activity log. Long paths remain
 available in a resizable, scrollable review window.
-The progress bar advances by completed reviewed files; the status line shows the
-active file and stage without inventing a percentage for variable-length checks.
+The progress bar combines the completed-file count with an approximate percentage
+for the active file. The status line shows the active file, stage and stage age.
+Inspect PDF shows elapsed time, overall progress and the current page. It does not create a copy.
+Select Review inspected PDF when it finishes to review a copy for that file in the selected mode.
 Choose 1 through the detected logical CPU count for verification before review.
 The default is two (or one on a one-CPU system). Startup and review show total and
 available RAM plus a conservative 4 GiB + 0.5 GiB/worker planning estimate. Workers
@@ -78,8 +122,10 @@ Parallel candidate generation is optional and off by default. When enabled, inde
 built-in candidates use at most the reviewed worker count; packing, verification,
 benchmarks, documents and publication remain ordered.
 
-Drag one original PDF onto Optimize Viewing PDF.cmd, or run:
-  python optimize_pdf.py "input.pdf" --viewing-copy
+Choose Thorough optimization (compare viewing speed) in Create Viewing Copies.cmd, or run:
+  .\.venv\Scripts\python.exe optimize_pdf.py "input.pdf" --viewing-copy
+
+Optimize Viewing PDF.cmd is a single-file drag-and-drop launcher for Direct.
 
 The default creates NAME.optimized-YYYY-MM-DD\NAME.optimized.pdf plus reports and
 checkpoint data. Supplying an explicit output path retains caller-controlled placement.
@@ -152,11 +198,11 @@ measured speed improvement. Failed final checks fall back to verified candidates
 
 Other modes (preserved for existing callers)
 
-  python optimize_pdf.py "input.pdf" "output.optimized.pdf"
-  python optimize_pdf.py "input.pdf" "output.fast-vector.pdf" --fast-handwriting
-  python optimize_pdf.py "input.pdf" "output.inlined.pdf" --inline-handwriting
-  python optimize_pdf.py "input.pdf" "output.no-ocr.pdf" --remove-invisible-text
-  python optimize_pdf.py "input.pdf" "output.compact.pdf" --compact-structure
+  .\.venv\Scripts\python.exe optimize_pdf.py "input.pdf" "output.optimized.pdf"
+  .\.venv\Scripts\python.exe optimize_pdf.py "input.pdf" "output.fast-vector.pdf" --fast-handwriting
+  .\.venv\Scripts\python.exe optimize_pdf.py "input.pdf" "output.inlined.pdf" --inline-handwriting
+  .\.venv\Scripts\python.exe optimize_pdf.py "input.pdf" "output.no-ocr.pdf" --remove-invisible-text
+  .\.venv\Scripts\python.exe optimize_pdf.py "input.pdf" "output.compact.pdf" --compact-structure
 
 Matching drag-and-drop launchers are included. Default deduplication, inlining and
 OCR-removal modes require pixel-identical PDFium 144 DPI page renders. Fast mode
@@ -172,10 +218,11 @@ Dependencies (Python 3.10+, Node.js 22.13+, PDF.js 6.4.299)
   npm ci
 
 Legacy non-packing modes do not need PyMuPDF/Node/browser. Thorough viewing-copy
-mode needs all dependencies and installed Zen/Firefox; direct mode needs the
-subset listed above. Set PDF_PYTHON to select the launcher's Python interpreter. Otherwise it tries
-the current user's bundled Codex runtime, then Python on PATH. Install the
-dependencies in the interpreter you choose.
+mode needs all dependencies and installed Zen/Firefox. Direct mode needs the
+subset listed above. Create Viewing Copies uses the private environment built by
+Setup Dependencies. Set PDF_PYTHON to select another installed interpreter with
+the required packages. Legacy drag-and-drop launchers can also try the bundled
+Codex runtime or Python on PATH.
 Use PDF_NODE, PDF_NODE_MODULES or PDF_BROWSER to select other installed runtimes.
 The Windows package includes qpdf 12.4.2 and uses it for a lossless
 Flate/object-stream candidate. Set PDF_QPDF to select another qpdf executable.
@@ -184,8 +231,8 @@ Keep the complete pdfjs-dist package: its cmaps, standard_fonts, iccs and wasm
 directories are needed for image/font decoding. The harness stops on parsing
 errors instead of accepting a comparison of two incomplete/blank renderings.
 
-See docs/validation.md for the latest compatibility audit and measurements.
-See docs/testing.md for the reproducible generated fixtures and test commands.
+See docs/validation.md for the dated compatibility audit and measurements.
+See docs/testing.md for generated fixtures and test commands in a Git checkout.
 Historical benchmark files used different
 measurement/cache behavior; do not compare their drawing timings to the new harness.
 No tested sample proves behavior in every renderer, zoom, print setting or browser

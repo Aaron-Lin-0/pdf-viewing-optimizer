@@ -1,7 +1,7 @@
 # BOOX note conversion
 
 The experimental GUI and command-line adapter convert supported modern `geo_layout`
-`.note` archives to static vector PDFs, then optionally applies Direct optimization.
+`.note` archives to static vector PDFs and can apply Direct optimization afterward.
 The GUI accepts mixed PDF and BOOX note batches without changing existing PDF modes.
 
 ## Setup and use

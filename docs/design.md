@@ -1,14 +1,114 @@
 # Design and acceptance rules
 
 **Scope: current production behavior.** This document defines the existing
-optimizer's transformations and publication gates. The
-[main improvement plan](roadmap.md) describes future adaptive tool selection;
-those proposals do not change these rules. The separate research runner and its
-native Firefox protocol are documented in [comparison.md](comparison.md).
+optimizer's transformations and publication gates. Development priorities and
+research decisions live in the [roadmap](roadmap.md#current-work-queue).
+The separate research runner and its native Firefox protocol are documented in
+[comparison.md](comparison.md).
+
+**Opt-in study-copy work:** on 2026-11-17 the user approved investigating
+bounded appearance changes, point reduction and raster copies for faster reading.
+Each study-copy profile has its own acceptance contract. Study-copy candidates
+must declare geometry, resolution, feature losses, quality coverage and actual
+performance evidence. Visual tolerance does not silently authorize loss of search, navigation, layers
+or protected interactive data. Raster output has finite zoom/print resolution
+and is not lossless preservation of the original drawing representation.
+
+## Experimental bitmap study contract (`bitmap-study-2`)
+
+The CLI profile `bitmap` and GUI **Bitmap study copy (pages as images)** create
+finite-resolution images of visible pages. Letter (612 × 792 points) at 300 DPI
+is the initial preset. Original size, A3, A4, A5, A6, ISO B5, US Legal and US
+Tabloid are available, with 300, 450 or 600 DPI.
+Pages fit centrally without stretching or clipping. Source rotation is baked into
+the image, and physical page size accounts for the PDF's page unit. DPI applies
+after fitting, so a large tablet canvas does not silently
+produce a source-size 300-DPI bitmap when Letter was selected. Each page is capped
+at 40 million rendered pixels. Windows batch review checks the selected paper
+and DPI using the rendering geometry before offering to start a job. Review
+also rejects settings whose cumulative grayscale bytes alone exceed the
+decoded-image budget. RGB is
+retained unless all channels are equal. Images use lossless Flate transport
+after raster conversion. The optional Rust compressor uses the same zlib
+format and level, with the existing saved-pixel proof. The raster pass
+limits the full document to 256 MiB of encoded images and 1 GiB of decoded
+image data. The saved-file verifier also enforces its 512 MiB file limit and
+checks image bytes incrementally.
+The existing reachability cleanup removes original drawing/resource graphs that
+the bitmap pages no longer reference. The default qpdf packing pass removes
+storage gaps. The opt-in flpdf packer may supply a smaller intermediate when the
+same qpdf syntax, image, placement and retained-feature checks pass. Publication
+binds those checks to the saved bytes. A declined Rust candidate uses qpdf.
+
+Bitmap accepts visible standard Ink paths and recognized BOOX Stamp, Line,
+Square and Circle handwriting appearances. Its source check requires supported
+flags, finite placement and resolvable drawing resources. PDFium renders with
+annotations enabled and must expose the expected annotation count on those
+pages. The copy removes the handwriting annotation objects from those pages
+after rasterization. The report records the count. Editable ink and vector zoom
+detail are lost in the copy. Other annotations, actions and annotated comments
+are refused.
+
+By default Bitmap accepts font-free PDFs. **Flatten text**
+(`--study-flatten-text`) explicitly permits rasterizing supported text. Visible
+text becomes pixels and the copy loses text search, selection, copying and OCR.
+Preflight resolves fonts selected by page drawing and graphics state. It supports
+Type 1, Multiple Master Type 1, TrueType and Type 0 fonts with a resolved CID font.
+Forms, links/comments, tagged content, named destinations/actions, positional
+bookmarks, hidden/alternate/automatic layers and optional-content membership
+expressions remain unsupported. Preflight rejects missing drawing resources and
+cycles before rasterization. Flat and nested Fit bookmarks targeting existing
+local pages are supported across exporters. Chained bookmark actions are declined.
+Bookmarks, labels, attachments,
+metadata and private navigation data are cloned and independently compared after
+normalizing the declared geometry and layer changes. All-visible layers flatten;
+layer switching and vector editing/zoom are explicitly lost. Unsupported features
+produce a rejection, without an output PDF. Existing strict input rejection,
+source-hash checks, budgets, exclusive publication and rollback apply.
+
+Bitmap checks drawing resources page by page. A complete literal BOOX drawing
+with one resolved pen state uses the restricted drawing grammar. Other
+appearances use the generic resource walk. The feature proof reads the checked
+source graph without mutating it. Page drawing, resources and annotation edges
+that the bitmap will replace are detached before cloning. Other references stay
+in the verified graph. PDFium draws from the unchanged prepared file.
+
+Bitmap uses adaptive Direct's verified snapshot preparation for supported
+incremental saves, including classic BOOX saves with recognized absent ink
+layer references. It separately supports the exact paired qpdf warnings for a malformed
+xref-stream terminator and its missing self-entry. A clean temporary snapshot
+copies the entire object region byte-for-byte, then adds the missing xref self-entry
+and terminator. Independent checks require identical object bytes, index bindings
+and trailer values; orphans therefore remain intact. Only unfiltered xref streams
+with the supported layout qualify. All other warnings remain blocking;
+signature and encryption rejection remains in force. The report records the
+original and snapshot hashes, warnings and proof. The original keeps its save history.
+
+Every saved image payload, dimensions and placement program are checked, together
+with qpdf syntax and retained feature signatures. This proves saved-image integrity,
+not mathematical meaning, multi-renderer equivalence or a viewing-speed improvement.
+Reports declare human review pending and performance unmeasured. Copies may be
+larger than the source. Interrupted jobs restart. Schema-4 batch records bind paper,
+DPI, text flattening, source hashes and code/tool identities before completed-result recovery.
+
+Exact profiles use their own policy versions and gates. Vector study and any
+strength control are conditional research in the [roadmap](roadmap.md#current-work-queue).
+
+## Unverified copies
+
+**Skip verification (save an unverified PDF)** and `--skip-verification` are
+explicit opt-ins. Direct runs its selected transformation or compression pass.
+Bitmap keeps source eligibility and rasterization and skips optional packing and
+the saved-image and retained-feature comparisons. Thorough runs the adaptive Direct
+recipe or one pass of the selected external optimizer and skips candidate selection
+and benchmarks. BOOX notes keep strict conversion and skip verification of the
+optional Direct output. Input protection, source identity, budgets, exclusive
+publication and copy checksums still apply. An unverified copy can be larger than
+the source. Its report does not count as a verified result or resume a verified job.
 
 ## Direct profile (CLI token: quick)
 
-The GUI and drag-and-drop launcher default to **Direct optimization (no benchmarks)**.
+The GUI and drag-and-drop launcher default to **Direct lossless cleanup**.
 Existing CLI/API callers retain thorough behavior unless they select
 `--viewing-profile quick` / `viewing_profile='quick'`. The objective is to retain
 useful transformations and storage savings without exhaustive comparisons or speed
@@ -23,18 +123,107 @@ images. Unreachable editor/recovery objects may be omitted from this separate
 viewing copy; the original remains intact. Reachable private data, interactive
 identities and navigation retain the established preservation checks.
 
-The transformed intermediate is packed with qpdf 12.4.2, preserving existing stream
-encodings and unreferenced data in that intermediate. Strict graph/stream equivalence
-must prove packing preserves it. Failed or non-shrinking packing retains the
-transformed copy. This storage step does not create an optimizer tournament.
+For clean Fast Web View PDFs with two classic index tables and no appended
+save, adaptive Direct verifies the hints with qpdf and compares every active
+object binding and byte offset with pypdf. The temporary rewrite must pass
+strict graph and stream checks, including any retained unreferenced objects.
+The output is checked structurally and visually against the original PDF.
+Review and recovery identify the Fast Web View proof explicitly.
+The two-stream Fast Web View lane requires a forward-linked two-section index,
+an exact declared file length, the actual page count and a matching first-page
+binding. qpdf and pypdf must agree on all active bindings, including compressed
+objects. The recognized hint warnings are accepted only when the pinned qpdf's
+full source validation reports the same diagnostics as its linearization check.
+The rewrite and saved syntax check must both be clean. The original-to-snapshot
+proof accounts for the retained transport streams, and the final viewing copy
+still receives all original-source checks.
 
-Direct candidate construction uses one writer. A catalog/metadata/document-ID
-reachability walk removes unreachable graphs, including cycles, before and after
-deduplication. Saved unmerged and merged copies still receive the existing
+For clean PDFs with appended classic cross-reference tables, adaptive Direct
+resolves object bindings by walking the tables from newest to oldest. A newer
+free entry suppresses the older binding. The pinned qpdf must agree on every
+active number, generation and byte offset. Hybrid tables, cross-reference
+streams and mixed chains use a separate policy. Review and preparation require
+agreement on active offsets and on each compressed object's carrier and index.
+The snapshot also verifies the retained old index and object stream payloads.
+Linearized bases with appended saves and unresolved index warnings stay blocked.
+During current-revision preparation, an absent BOOX ink layer reference may be omitted
+from its recognized annotation dictionary. The proof accounts for the omitted
+binding and compares every other object and stream. Valid hidden layers and
+annotation identities keep their existing checks.
+The pinned qpdf can warn that object 0 or −1 is being treated as null. Direct
+accounts for each such diagnostic against the enclosing annotation's active
+object number, generation and missing layer reference. The warning allowance
+applies only to source syntax and snapshot creation. The saved snapshot must
+pass the usual clean syntax and preservation checks.
+Direct retains its exception for the recognized single-table NeoPdf index
+warning. Review discloses the temporary snapshot. Clean qpdf checks and an exact comparison
+of the current logical objects, reference identities and streams, including
+unreferenced payloads, are required before using the snapshot. Other parser or
+tool warnings, encryption, signature objects and fields, and XFA remain
+blocking. The original retains its revision history. Reports bind the source
+and snapshot hashes and record the preparation proof. Final geometry, navigation,
+rendering and size checks compare the viewing copy against the original input.
+
+Adaptive Direct also supports unused generation-zero entries with offset zero
+in a classic cross-reference table or a strictly descending chain of classic
+tables. The strict reader and
+pinned qpdf must agree on the active bindings and which entries have offset zero.
+Direct checks the trailer and every active object, including unreferenced
+objects, for references to the holes. It also checks for alternate physical
+object definitions across all revisions. A temporary byte-for-byte copy changes
+only each proven entry's in-use flag to free. For an appended save, qpdf validates
+the temporary file and writes a single-revision snapshot. The snapshot must pass
+clean syntax and complete graph comparison. The final viewing copy receives the
+original-source checks.
+Tagged PDFs with missing live structure-tree objects are refused during review
+with re-export guidance.
+
+Direct also accepts a single classic table with object offsets that land on one
+line ending immediately before the matching object header. A clean qpdf check
+and agreement on the recorded offsets are required. The source reader skips
+only the verified line ending at those offsets and never searches for replacement
+objects. The rewritten snapshot and final copy receive the same preservation
+checks as other prepared inputs.
+
+The default packs the transformed intermediate with qpdf 12.4.2, preserving
+existing stream encodings and unreferenced data in that intermediate. An opt-in
+flpdf packer may supply a smaller intermediate after the same strict graph and
+stream proof and an independent qpdf syntax check. Direct binds the syntax check
+to those exact bytes and applies its original-source acceptance checks. A declined
+Rust candidate uses qpdf. Failed or non-shrinking qpdf packing retains the
+transformed copy.
+
+Direct candidate construction uses one writer and the strict exact-decimal parser
+so saving numeric dictionary operands cannot round coordinates, rectangles,
+matrices or widths. The existing
+strict parser warning policy also applies during construction.
+A writer allocation count can exceed the source trailer's object-count field
+when pypdf clones the document. Direct checks that the original syntax is
+clean, the independent active indexes agree, and the trailer size covers
+every active object number. It binds that proof to the bytes loaded by the
+writer and caps allocations before continuing. Other warnings remain blocking.
+
+A catalog/metadata/document-ID reachability walk removes unreachable graphs,
+including cycles, before and after
+deduplication. Direct clones indirect Info values using the writer's shared
+reference map and retains the unmerged candidate if deduplication would merge
+an object reachable from Info. Saved unmerged and merged copies still receive the existing
 navigation/resource comparisons; a failed merge retains the unmerged copy.
+Candidate construction writes the intermediate PDFs through buffered binary
+streams. Snapshot verification reuses the strict source parser that established
+the active bindings. Classic incremental jobs share that parser with Direct's
+input checks after matching its bytes to the source hash. The parser closes
+before candidate construction.
+When a classic incremental BOOX layer repair already yields a smaller packed
+snapshot, Direct checks its Forms with the same discovery rules used by the exact
+inliner. If discovery completes without an eligible Form call, Direct uses the
+hash-verified snapshot and avoids rewriting and repacking it. Existing supported
+inlining keeps the regular transformation chain. The selected snapshot still
+passes the original-source navigation, ordered geometry, all-page, print and
+detail checks before publication.
 The selected saved bytes are copied exclusively instead of being parsed and
-serialized by a second writer. Input checks and all final preservation gates
-remain unchanged. Thorough candidates retain their existing rebuild path.
+serialized by a second writer. Thorough candidates retain their existing rebuild
+path and final preservation gates.
 
 Inlining discovery skips Forms with no child XObjects before decoding their
 content. Recognized pen Forms select the grouped or separate-segment grammar
@@ -48,8 +237,10 @@ High-resolution/print sampling uses first/middle/last pages; the detail check us
 crop selected from those pages. The direct high-resolution, print and detail
 comparisons share one owned source/candidate PDFium document pair; pages and
 bitmaps are released after each check and both documents close on failure.
-Verification uses at most two workers and releases
-PDFium workers before PDF.js verification. Publication also requires unchanged
+The all-page PDFium workers compare paired strips in memory for Direct's single
+candidate. Verification uses at most two workers and releases PDFium workers
+before PDF.js verification. PDF.js accepts equal pixel buffers immediately and
+uses the existing comparison for differences. Publication also requires unchanged
 source/candidate hashes and exclusive output/report creation with rollback.
 
 No rendering-speed benchmarks, candidate-selection timing or native browser launch
@@ -89,7 +280,7 @@ navigation, layers and attachments participate. Storage exceptions are enumerate
 xref/object-stream layout, permitted document-ID updates and proven lossless
 Flate/ASCII/PNG transport changes. Encoded JPEG/JPX/CCITT data remain exact.
 
-Both direct input preflight and this comparator decline encryption/signatures
+Compression-only input preflight and the default comparator decline encryption/signatures
 (including unreachable signature objects), XFA, incremental history, warnings and
 unaccounted trailing data. Strict comparison bounds include 512 MiB per file,
 500,000 objects, depth 256, 256 MiB per simple decoded stream, 64 MiB per changed
@@ -104,7 +295,7 @@ publishes. The thorough policy below remains unchanged.
 The Windows batch GUI is a thin adapter over the headless controller in
 `batch_workflow.py` and one subprocess per file: `optimize_pdf.py --viewing-copy`
 for PDFs or `note_to_pdf.py` for BOOX notes. Planning collapses duplicate selections, rejects unsafe inputs,
-snapshots the source SHA256 and reserves an unused adjacent
+snapshots the source SHA256 and plans an unused adjacent
 `NAME.optimized-YYYY-MM-DD[-N]` run folder before displaying every source-to-output
 mapping for confirmation. When Windows path limits require it, planning uses a
 compact adjacent output name with matching reports and checkpoint, or rejects the
@@ -120,6 +311,11 @@ is blocked while a child or its terminal result is being handled; closing betwee
 jobs skips the remaining queue. The optimizer independently checks the confirmed
 source hash at startup and before publication. The GUI does not implement a separate
 transformation or acceptance path.
+
+After **Inspect PDF**, **Review inspected PDF** uses the same review and run path
+for that file and displays the drawing summary. The planning hash must match the
+completed inspection. The selected mode still determines eligibility, candidate
+selection and acceptance.
 
 The reviewed optimizer selector defaults to the repository's adaptive pipeline.
 It may restrict a run to the bundled qpdf Flate/object-stream candidate or the
@@ -168,9 +364,9 @@ publication; reducing concurrency alone does not resolve retained page caches.
 The GUI displays stage age and reports time and disk budget exhaustion as distinct
 terminal states.
 
-Before selection, the GUI checks the pinned Python packages, Node/PDF.js/canvas
-and bundled qpdf runtime. Thorough PDF browser requirements and optional BOOX
-converter capabilities are checked during review without blocking other input kinds. Blocking
+The GUI checks dependencies for the selected mode. Thorough PDF requirements
+remain visible when missing and are checked again during review. They do not
+block BOOX note conversion. Review checks the optional BOOX converter separately. Blocking
 diagnostics include a local corrective action and never bypass acceptance. Diagnostics
 and PDF planning run on background workers while all pickers, review dialogs and
 widget updates remain on the Tk thread. Settings are snapshotted before planning;
@@ -429,7 +625,7 @@ unified two-stage pipeline:
 
 ## Limits
 
-The optimizer does not promise maximum compression, universal renderer equivalence or faster scrolling. Unique handwriting still requires drawing work. Bitmap content is not resampled or converted to a lossy codec. Unknown content is preserved or rejected conservatively.
+The optimizer does not promise maximum compression, universal renderer equivalence or faster scrolling. Unique vector handwriting still requires drawing work. Exact profiles do not resample bitmap content or use lossy codecs. The opt-in bitmap contract above instead rasterizes visible pages at the declared resolution. Unknown content is preserved or rejected conservatively.
 
 Scripted and XFA forms are unsupported by browser acceptance. External URI/file targets are preserved structurally but are never opened. The tests do not cover every image codec, malformed export, browser extension, zoom or print setting. Windows/Zen is the tested platform; other platforms may require explicit runtime paths.
 

@@ -10,6 +10,18 @@ from tests.test_note_to_pdf import create_test_note
 
 
 class MixedBatchTests(unittest.TestCase):
+    def test_skip_verification_applies_to_note_conversion(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
+            note = create_test_note(Path(folder)/'notes.note')
+            job, = plan_batch([note], skip_verification=True)
+            result, = BatchController([job]).run()
+            self.assertEqual(result.status, 'unverified', result.error)
+            report = json.loads(result.output.with_suffix('.json').read_text(encoding='utf-8'))
+            self.assertTrue(report['skip_verification'])
+            self.assertTrue(report['renderer']['strict'])
+            self.assertEqual(report['optimization_report']['status'], 'unverified')
+            self.assertIn('Output verification was skipped', result.output.with_suffix('.md').read_text(encoding='utf-8'))
+
     def test_mixed_conversion_and_report_validation(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as td:
             root=Path(td);pdf=root/'same.pdf';note=root/'same.NOTE'
@@ -113,13 +125,18 @@ class MixedGuiTests(unittest.TestCase):
                     self.assertTrue(panel.winfo_manager())
                     modes=next(w for w in widgets if isinstance(w,ttk.Combobox) and NOTE_WIDTH_LABELS['fixed'] in w['values'])
                     modes.set(NOTE_WIDTH_LABELS['fixed']);root.update()
-                    review=next(w for w in widgets if isinstance(w,ttk.Button) and str(w['text']).startswith('Review batch'))
+                    checkbox=next(w for w in widgets if isinstance(w,ttk.Checkbutton) and str(w['text']).startswith('Skip verification'))
+                    self.assertFalse(checkbox.instate(['selected']))
+                    checkbox.invoke()
+                    self.assertTrue(checkbox.instate(['selected']))
+                    review=next(w for w in widgets if isinstance(w,ttk.Button) and str(w['text']).startswith('Review and run'))
                     review.invoke()
                     deadline=time.monotonic()+4
                     while not reviewed.called and time.monotonic()<deadline:root.update();time.sleep(.01)
                     self.assertTrue(reviewed.called)
                     self.assertIn('Pen widths: Fixed width 0.10mm',reviewed.call_args.args[1])
                     self.assertIn('experimental',reviewed.call_args.args[1])
+                    self.assertIn('Output verification is off',reviewed.call_args.args[1])
                 finally:root.destroy()
             with patch('tkinter.Tk.mainloop',smoke),patch('viewing_copy_gui.dependency_diagnostics',return_value=()),patch('tkinter.filedialog.askopenfilenames',return_value=(str(pdf),str(note))),patch('tkinter.messagebox.askyesno',return_value=False),patch('viewing_copy_gui.review_jobs',return_value=False) as reviewed:
                 main()

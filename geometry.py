@@ -8,7 +8,9 @@ from navigation import Graph
 PREFIX = re.compile(rb'q\n/InlinePen[0-9]* gs\n0 0 0 RG\n1 j 1 J\n')
 
 
-def ink_body(body):
+def ink_body(body, *, _rust=None):
+    if _rust is not None and (digest := _rust.ink_digest(body)) is not None:
+        return digest
     segments = list(SEGMENT.finditer(body))
     if segments and b''.join(s[0] for s in segments) == body:
         values = ((s[1],s[2],s[3]) for s in segments)
@@ -28,8 +30,8 @@ def clip_for(form):
     return b' '.join([x0,y0,b'm',x1,y0,b'l',x1,y1,b'l',x0,y1,b'l h W n\n'])
 
 
-def page_signature(reader, index, normalize_duplicate=False, excluded_names=()):
-    graph = Graph(reader)
+def page_signature(reader, index, normalize_duplicate=False, excluded_names=(), *, _rust=None):
+    graph = Graph(reader) if _rust is None else _rust.graph(reader)
     cache, active = {}, set()
     def target(obj):
         obj = graph.resolve(obj)
@@ -48,7 +50,7 @@ def page_signature(reader, index, normalize_duplicate=False, excluded_names=()):
                 child = resources['/XObject']['/'+c[2].decode()]
                 used_names.add('/'+c[2].decode())
                 raw = child.get_data()
-                ink = ink_body(raw[len(HEADER):]) if raw.startswith(HEADER) else None
+                ink = ink_body(raw[len(HEADER):], _rust=_rust) if raw.startswith(HEADER) else None
                 if c[1]==b'1 0 0 1 0 0' and ink and _inline_leaf(child) is not None:
                     sequence.append(('ink',clip_for(child),ink))
                 else: sequence.append(('call',c[1],c[2],target(child)))
@@ -69,7 +71,7 @@ def page_signature(reader, index, normalize_duplicate=False, excluded_names=()):
                 while data[cursor:cursor+2]==b'q\n':
                     start=cursor+2;end=data.index(b'\n',start)+1
                     clip=data[start:end];body_end=data.index(b'Q\n',end)
-                    ink=ink_body(data[end:body_end])
+                    ink=ink_body(data[end:body_end], _rust=_rust)
                     if not ink or not clip.endswith(b'l h W n\n'): raise ValueError('Saved ink grammar changed.')
                     sequence.append(('ink',clip,ink));cursor=body_end+2
                 if data[cursor:cursor+2]!=b'Q\n': raise ValueError('Saved scope changed.')
@@ -81,7 +83,7 @@ def page_signature(reader, index, normalize_duplicate=False, excluded_names=()):
             unused=tuple((str(k),target(v)) for k,v in sorted(graph.resolve(resources.get('/XObject',{})).items()) if k not in used_names)
             result=('container',tuple(sequence),graph.value(extras),unused,graph.value({k:v for k,v in obj.items() if k not in {'/Length','/Filter','/DecodeParms','/Resources'}}))
         else:
-            ink=ink_body(data[len(HEADER):]) if data.startswith(HEADER) else None
+            ink=ink_body(data[len(HEADER):], _rust=_rust) if data.startswith(HEADER) else None
             content=('segments',ink) if ink else ('bytes',hashlib.sha256(data).hexdigest())
             nested=tuple((str(k),target(v)) for k,v in sorted(graph.resolve(resources.get('/XObject',{})).items()))
             result=(content,nested,graph.value({k:v for k,v in resources.items() if k!='/XObject'}),graph.value({k:v for k,v in obj.items() if k not in {'/Length','/Filter','/DecodeParms','/Resources'}}))

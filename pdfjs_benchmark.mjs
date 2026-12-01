@@ -3,6 +3,7 @@ import path from 'node:path';
 import {createRequire} from 'node:module';
 import {pathToFileURL,fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
+import {getHeapStatistics} from 'node:v8';
 const roots=[process.env.PDF_NODE_MODULES,path.join(path.dirname(fileURLToPath(import.meta.url)),'node_modules'),path.join(process.cwd(),'node_modules'),path.join(path.dirname(process.execPath),'..','node_modules')].filter(Boolean);
 let require;
 for(const root of roots){try{const r=createRequire(path.join(root,'..','package.json'));r.resolve('pdfjs-dist');require=r;break;}catch{}}
@@ -23,6 +24,9 @@ const number=Number(pageNumber),width=Number(widthArg);
 if(mode!=='compare-worker'&&(!Number.isInteger(number)||number<1||!Number.isInteger(width)||width<1))throw new Error('Invalid benchmark page/width.');
 const compareSnapshots=(a,b,page,allow)=>{
   if(a.width!==b.width||a.height!==b.height)throw new Error('PDF.js dimensions changed.');
+  const before=Buffer.from(a.data.buffer,a.data.byteOffset,a.data.byteLength);
+  const after=Buffer.from(b.data.buffer,b.data.byteOffset,b.data.byteLength);
+  if(before.equals(after))return {page,width:a.width,height:a.height,ok:true,exact:true,peak:0,mean:0,outsideEdgeBand:0};
   let peak=0,sum=0,outside=0;const ink=new Uint8Array(a.width*a.height);
   for(let i=0;i<ink.length;i++)ink[i]=Math.round(.299*a.data[i*4]+.587*a.data[i*4+1]+.114*a.data[i*4+2])<250?1:0;
   for(let i=0;i<ink.length;i++){
@@ -45,7 +49,16 @@ if(mode==='preflight'){
 else if(mode==='compare-worker'){
   const candidate=pageNumber,workerWidth=Number(widthArg),allow=png==='edges';
   if(!Number.isInteger(workerWidth)||workerWidth<1)throw new Error('Invalid verification width.');
-  const tasks=[file,candidate].map(name=>pdfjs.getDocument({...documentOptions,data:new Uint8Array(fs.readFileSync(name))}));
+  const batchedGc=process.argv.slice(6).includes('batched-gc');
+  const heapThreshold=batchedGc?getHeapStatistics().heap_size_limit/2:0;
+  let pagesSinceGc=0;
+  const tasks=[file,candidate].map(name=>{
+    const bytes=fs.readFileSync(name);
+    // PDF.js can take ownership of a full Uint8Array backing buffer.
+    const data=batchedGc&&bytes.byteOffset===0&&bytes.byteLength===bytes.buffer.byteLength?
+      new Uint8Array(bytes.buffer):new Uint8Array(bytes);
+    return pdfjs.getDocument({...documentOptions,data});
+  });
   const [sourceDocument,candidateDocument]=await Promise.all(tasks.map(task=>task.promise));
   async function snapshot(document,page){
     const p=await document.getPage(page),initial=p.getViewport({scale:1}),v=p.getViewport({scale:workerWidth/initial.width});
@@ -60,7 +73,10 @@ else if(mode==='compare-worker'){
       try{const a=await snapshot(sourceDocument,page);const b=await snapshot(candidateDocument,page);console.log(JSON.stringify(compareSnapshots(a,b,page,allow)));}
       catch(error){console.log(JSON.stringify({page,error:String(error?.message||error)}));}
       await Promise.all([sourceDocument.cleanup(),candidateDocument.cleanup()]);
-      globalThis.gc?.();
+      pagesSinceGc++;
+      if(!batchedGc||pagesSinceGc>=4||process.memoryUsage().heapUsed>=heapThreshold){
+        globalThis.gc?.();pagesSinceGc=0;
+      }
     }
   }
   await Promise.all(tasks.map(task=>task.destroy()));

@@ -268,13 +268,15 @@ class OvernightLifecycleTests(unittest.TestCase):
 
 
 class BooxPreprocessingTests(unittest.TestCase):
-    def incremental(self, root, producer='NeoPdf'):
+    def incremental(self, root, producer='NeoPdf', *, seed=None):
         import io
         import re
         from pypdf.generic import DictionaryObject, TextStringObject
         from test_quick_lossless import rich_fixture
-        seed, source = root/'seed.pdf', root/'incremental.pdf'
-        rich_fixture(seed)
+        source = root/'incremental.pdf'
+        if seed is None:
+            seed = root/'seed.pdf'
+            rich_fixture(seed)
         data = seed.read_bytes()
         previous = int(re.search(rb'startxref\s+(\d+)\s+%%EOF\s*$', data)[1])
         with reader_for(seed) as reader:
@@ -285,11 +287,15 @@ class BooxPreprocessingTests(unittest.TestCase):
             info[NameObject('/Producer')] = TextStringObject(producer)
             body = io.BytesIO()
             info.write_to_stream(body)
+            document_id = io.BytesIO()
+            if '/ID' in reader.trailer:
+                reader.trailer.raw_get('/ID').write_to_stream(document_id)
         offset = len(data)
         data += f'{number} 0 obj\n'.encode() + body.getvalue() + b'\nendobj\n'
         xref = len(data)
+        identity = f' /ID {document_id.getvalue().decode("ascii")}' if document_id.tell() else ''
         data += (f'xref\n{number} 1\n{offset:010d} 00000 n \ntrailer\n'
-                 f'<< /Size {size} /Root {catalog} 0 R /Info {number} 0 R /Prev {previous} >>\n'
+                 f'<< /Size {size} /Root {catalog} 0 R /Info {number} 0 R /Prev {previous}{identity} >>\n'
                  f'startxref\n{xref}\n%%EOF\n').encode()
         with source.open('xb') as stream:
             stream.write(data)

@@ -6,20 +6,60 @@ Supports vector, bitmap/scanned and mixed PDFs. BOOX handwriting has dedicated o
 
 Original files and existing output/report files are never overwritten. No personal PDFs are included in this repository; tests generate their own fixtures.
 
+## Start here on Windows
+
+1. Download the Windows ZIP from [GitHub Releases](https://github.com/Aaron-Lin-0/pdf-viewing-optimizer/releases) and choose **Extract All**. Use the README in the extracted ZIP for that release's controls and options.
+2. Install Python 3.10 or newer and Node.js 22.13 or newer. Run **Setup Dependencies.cmd** in the extracted folder. Wait for **Setup complete**.
+3. Open **Create Viewing Copies.cmd**. Drop PDFs into the window or choose files. Select **Bitmap study copy (pages as images)** for supported notes you read at normal zoom. Choose **Direct lossless cleanup** when you need searchable text, sharp zoom or editable annotations.
+4. Select **Review and run…**. Check the planned destinations, then select **Start batch**.
+5. Use **Open PDF** for a saved copy or **Open report** for a reports-only result. If the app couldn't make a copy, keep using the original.
+
+| Mode | When to choose it |
+| --- | --- |
+| **Direct lossless cleanup** | Default. Try to make a smaller copy while keeping searchable text and sharp handwriting. |
+| **Thorough optimization (compare viewing speed)** | Spend longer comparing how quickly copies draw. Requires Firefox or Zen. |
+| **Bitmap study copy (pages as images)** | Experimental reading copy for supported notes. Start with US Letter at 300 DPI. Zoom and print detail are limited, and the copy can be larger. |
+
+## Experimental bitmap study copies
+
+Choose **Bitmap study copy (pages as images)** in the GUI, then choose paper size
+and resolution and review the declared losses. Or run:
+
+```powershell
+.\.venv\Scripts\python.exe optimize_pdf.py input.pdf study.pdf --viewing-copy --viewing-profile bitmap --study-paper letter --study-dpi 300
+```
+
+Pages fit the selected paper. Choose US Letter, A3, A4, A5, A6, ISO B5, US Legal,
+US Tabloid or **Original size** (`--study-paper source`). Start at 300 DPI. Higher
+DPI helps with fine detail and can make larger files. If review flags a page as
+too large, choose a smaller paper size or a lower DPI.
+
+Bitmap rasterizes visible standard Ink and recognized BOOX handwriting
+annotations. The copy loses individual stroke editing, layer switching and
+vector detail at high zoom. Compare equations and small marks with the original.
+For fonts or searchable text, explicitly select **Flatten text** or add
+`--study-flatten-text`. The copy then loses search, selection, copying and OCR.
+Links, comments, forms, hidden layers and positional bookmarks are unsupported.
+Flat and nested whole-page bookmarks, labels, attachments and metadata are
+retained. [Bitmap contract](docs/design.md#experimental-bitmap-study-contract-bitmap-study-2)
+
 ## Documentation and main improvement plan
 
-**The main improvement plan is [adaptive optimizer selection](docs/roadmap.md).**
-It defines the next iteration and its ordered milestones. It is a roadmap, not a
-claim that automatic selection across external tools is already available.
+The [current work queue](docs/roadmap.md#current-work-queue) prioritizes Bitmap
+for reading and Direct for exact copies in the Windows beta. Thorough measures
+candidate rendering cost. Vector study advances when measurements identify a
+safe change with enough potential to clear its speed gate.
 
 | Document | Purpose |
 |---|---|
 | [v0.2.0 release notes](docs/release-v0.2.0.md) | Safer large-page verification, reviewed Windows workflow and upgrade notes |
-| [Main roadmap](docs/roadmap.md) | Primary future improvement plan and decision flow |
+| [Roadmap](docs/roadmap.md) | Current work queue, decision gates and milestone history |
 | [Batch workflow ADR](docs/adr-batch-workflow.md) | Implemented GUI/controller boundary and safety invariants |
-| [Contributor instructions](AGENTS.md) | Source map, preservation constraints and delivery rules |
 | [Design](docs/design.md) | Current production transformations and acceptance rules |
 | [Comparison guide](docs/comparison.md) | Existing research runner, setup, measurements and limitations |
+| [Rust probes](docs/roadmap.md#windows-probe-executable) | Experimental Windows GUI and CLI for navigation and token checks |
+| [Rust-backed optimizer](docs/roadmap.md#rust-backed-direct-optimizer) | Full Windows application with experimental Rust acceleration in Direct mode |
+| [Optional Rust packing and Bitmap compression](docs/roadmap.md#optional-flpdf-packing) | Feature build, native packing, saved-pixel checks and qpdf fallback |
 | [Testing](docs/testing.md) | Current verification commands and generated fixtures |
 | [Validation](docs/validation.md) | Dated historical production audit; not live run status |
 | [Original comparison contract](docs/optimizer-comparison-handoff.md) | Historical requirements reference; not the active work queue |
@@ -63,27 +103,37 @@ Independent all-page fidelity to BOOX tablet exports remains open.
 
 ## Create a viewing copy
 
-On Windows, open **Create Viewing Copies.cmd** and select one or more PDFs. After each
-picker, choose whether to add PDFs from another folder; canceling a later picker keeps
+On Windows, open **Create Viewing Copies.cmd** and drop files into the window or
+choose files. Dropping PDFs onto the launcher in File Explorer also opens them.
+After each
+picker, choose whether to add files from another folder; canceling a later picker keeps
 the files already selected. Adjust the mode, optimizer, or applicable worker settings
-with the PDFs selected, then choose **Review batch**. Review each source-to-output
+with the PDFs selected, then choose **Review and run…**. Review each source-to-output
 mapping before starting, or choose **Back to settings** to make changes without
 selecting the PDFs again. Leave the window open while they are processed sequentially. Duplicate selections collapse
-to one job. The **Mode** selector defaults to **Direct optimization (no benchmarks)**:
-exact supported handwriting inlining, safe deduplication, current-document cleanup
-and one lossless packing step. It retains useful transformations without a candidate
+to one job. The **PDF mode** selector defaults to **Direct lossless cleanup**.
+It uses exact supported handwriting inlining, safe deduplication, current-document
+cleanup and one lossless packing step. It retains useful transformations without a candidate
 tournament or rendering-speed benchmarks. A smaller copy must pass geometry,
 navigation, exact all-page PDFium/PDF.js and high-resolution/print/detail checks.
 Live annotations remain editable; unreachable editor/recovery data may be omitted
-from the separate viewing copy. Originals remain intact. Batch review shows
-preflight rejections before processing, including the Thorough option for PDFs
-with incremental revisions. Those rejections produce no report. Jobs that reach
+from the separate viewing copy. For supported NeoPdf exports, verified Fast Web
+View layouts, and verifiable appended saves, Direct verifies a
+temporary snapshot of the current revision before optimizing. Review discloses
+this step, and the original keeps its save history. Batch review shows other
+preflight rejections before processing. Those rejections produce no report. Jobs that reach
 verification write reports for unresolved checks, and verification failures count
 as failures in the batch summary.
-Choose **Thorough optimization** for the existing candidate comparison, rendering
+Choose **Thorough optimization (compare viewing speed)** for candidate comparison, rendering
 benchmarks and visual/browser acceptance. Its **Optimizer** selector supports the
 adaptive pipeline, qpdf or PyMuPDF, all under the original thorough gates. Use **Stop
 after current** to keep the active result and skip the queue.
+Select **Skip verification (save an unverified PDF)** for a quick copy in any GUI
+mode. In Thorough, the selected optimizer runs once without candidate comparisons
+or benchmarks. Direct and Bitmap omit optional packing where the selected engine
+does not require it. BOOX conversion keeps its input checks and skips verification
+in the optional Direct pass. Copies and reports are marked unverified. Open the
+copy and compare it with the original before use.
 Each run normally keeps its copy, reports and checkpoint together in an adjacent
 `NAME.optimized-YYYY-MM-DD[-N]` folder. If Windows path limits require shorter
 names, the copy, reports and checkpoint share a compact name beside the source.
@@ -104,11 +154,16 @@ each file has a six-hour and 10-GiB working-data limit in the GUI.
 The app checks the selected profile's local components before selection; quick mode
 requires pypdf 6.10.0, pypdfium2 5.14.0, Pillow 12.3.0, Node/PDF.js 6.4.299
 and bundled qpdf 12.4.2. It does not require PyMuPDF or a browser.
-For a quick-only installation, run `Setup Dependencies.cmd --quick` in a terminal;
-running setup without that argument installs the full thorough dependencies.
-**Check setup** repeats that check. Keyboard shortcuts are Alt+M for mode, Alt+S for setup, Alt+O for the optimizer, Alt+P to choose PDFs, Alt+R to review the batch, Alt+I to inspect drawing opportunities, Alt+G to
+For Direct and Bitmap without Thorough's dependencies, run
+`& '.\Setup Dependencies.cmd' --quick` in PowerShell from the program folder.
+Running setup without that argument installs the Thorough dependencies as well.
+**Check setup** repeats that check. Keyboard shortcuts are Alt+M for mode, Alt+S for setup, Alt+O for the optimizer, Alt+P to choose files, Alt+R to review the batch, Alt+I to inspect drawing opportunities, Alt+G to
 toggle parallel generation, Alt+T to stop after the current file, and Ctrl+L to focus the activity log. Long mappings are
 shown in a resizable, scrollable review window offset from the main window's current position.
+**Inspect PDF** reads drawing opportunities without creating a copy. It shows
+elapsed time and overall progress, with the current page shown in the status line.
+When inspection finishes, **Review inspected PDF** opens the copy review for that
+file with the inspection summary and the currently selected mode.
 In thorough mode, choose **Verification workers** before review (default: two, or one on a one-CPU
 system). The main window shows available RAM and an estimate. Review shows logical
 CPUs, total and available RAM, and the estimate of 4 GiB plus 0.5 GiB per worker. This is not a
@@ -122,8 +177,9 @@ page checks. The percentage is approximate and reaches 100% when the batch finis
 The completed-file count is exact. The status line shows the active filename and
 stage. The activity log follows new entries when you are at the bottom and
 stays put while you read or select earlier text.
-The final summary lists the saved PDF paths. **Open folder** opens the containing
-folder in Windows File Explorer.
+The final summary explains each file’s outcome. **Open folder** opens a saved PDF’s
+folder in Windows File Explorer. **Open report** opens the readable report for a
+reports-only result. **Copy path** lets you find either file manually.
 
 For the command line:
 
@@ -131,7 +187,8 @@ For the command line:
 .\.venv\Scripts\python.exe optimize_pdf.py 'notes.pdf' --viewing-copy
 ```
 
-Existing CLI and Python callers keep thorough behavior by default. For quick copies:
+When viewing-copy mode is enabled, the CLI and Python API default to Thorough.
+To select Direct:
 
 ```powershell
 .\.venv\Scripts\python.exe optimize_pdf.py 'notes.pdf' --viewing-copy --viewing-profile quick
@@ -141,15 +198,20 @@ Thirty seconds for a short PDF is an aspirational target, not a publication gate
 or a reason to remove useful transformations. Direct mode aims to retain comparable
 storage savings while removing exhaustive comparisons and benchmarks. Processing
 time still depends on document complexity and preservation checks; it does not
-measure or guarantee faster viewing. Native-browser interaction qualification is
-still pending in this environment; direct jobs do not launch a browser.
+measure or guarantee faster viewing. Direct jobs do not launch a browser. See the
+[Windows package handoff](docs/roadmap.md#windows-package-handoff) for the scope of
+the separate interaction checks and the remaining Windows release checks.
 
-Incremental revision histories, encryption/signatures, XFA, parser/tool warnings
+Adaptive Direct can prepare verified Fast Web View PDFs with two classic tables
+or two cross-reference streams and no appended updates. A supported two-stream
+layout may have recognized hint warnings. It can also prepare supported NeoPdf exports with
+incremental saves or the recognized index warning. Encryption, signatures, XFA, other parser/tool warnings
 and unresolved preservation prevent publication. Direct mode checks the current
-document; unreachable editor/recovery objects may be omitted. To retain all
+document. Unreachable editor/recovery objects may be omitted. To retain all
 unreferenced objects too, explicitly use `--viewing-optimizer qpdf` with the quick
 profile. That narrower compression-only lane uses strict graph/stream equivalence
-and no page rendering, so it may save substantially less space. Its input/output
+and no page rendering, so it may save substantially less space. It rejects
+incremental histories. Its input/output
 limit is 512 MiB, with bounded object/decoder work. Both lanes retain originals
 and produce reports only when preservation is unresolved or no smaller copy results.
 
@@ -168,7 +230,9 @@ These worker controls apply to thorough mode. Direct mode uses its single adapti
 chain with up to two verification workers and rejects parallel candidates, explicit
 worker counts or PyMuPDF. An explicit qpdf choice selects compression-only mode.
 
-For drag and drop, set `PDF_PYTHON` to the installed interpreter, then drop one PDF onto **Optimize Viewing PDF.cmd** for a quick lossless copy. Keep the launcher and program files together.
+For a Direct copy, drop one PDF onto **Optimize Viewing PDF.cmd**. The launcher
+uses the setup environment by default. Set `PDF_PYTHON` to select another
+installed interpreter with the required packages.
 
 Thorough viewing-copy mode:
 
@@ -225,9 +289,14 @@ The separate comparison CLI records preservation, foreground changes and native
 Firefox timings (or explicit instrumentation failure), without changing production
 acceptance rules. Start with `comparison-tools.example.json` and a fresh ignored output folder.
 
-For Codex, add this Git checkout as a local project named **PDF Viewing Optimizer**. Select the folder containing `optimize_pdf.py` and `AGENTS.md` as the primary folder. Project instructions, preservation requirements and the source map are in [AGENTS.md](AGENTS.md). See the [Codex project guide](https://learn.chatgpt.com/docs/projects?surface=app) for the folder controls.
+For Codex, open the Git checkout as a local project. Its root `AGENTS.md` contains
+the preservation requirements and source map. See the
+[Codex project guide](https://learn.chatgpt.com/docs/projects?surface=app) for the
+folder controls.
 
-Set up an isolated development environment from the repository root:
+Run the development, test and packaging commands from a Git checkout. The
+extracted ZIP contains the runtime and user guides. Set up a private environment
+from the repository root:
 
 ```powershell
 python -m venv .venv

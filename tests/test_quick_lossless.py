@@ -231,6 +231,8 @@ class QuickLosslessTests(unittest.TestCase):
         with self.assertRaises(UnsupportedPDF):_stream_digest(zlib.compress(b'a'*100)+b'junk',True,lambda:None,[0])
 
     def test_incremental_encrypted_and_signature_inputs_are_declined(self):
+        from pypdf import PdfReader
+
         for kind in ('encrypted','signature','incremental'):
             with self.subTest(kind=kind):
                 writer=PdfWriter(clone_from=self.source)
@@ -240,7 +242,12 @@ class QuickLosslessTests(unittest.TestCase):
                     # Use pypdf's actual incremental writer, preserving a valid xref chain.
                     writer=PdfWriter(self.source,incremental=True);writer.add_metadata({'/New':'revision'})
                 changed=self.root/(kind+'.pdf');writer.write(changed)
-                with self.assertRaises(ValueError):validate_quick_input(changed)
+                if kind=='encrypted':
+                    with patch.object(PdfReader, '_handle_encryption', side_effect=AssertionError('Decryption attempted')):
+                        with self.assertRaisesRegex(UnsupportedPDF, 'Encrypted PDFs'):
+                            validate_quick_input(changed)
+                else:
+                    with self.assertRaises(ValueError):validate_quick_input(changed)
 
     def test_quick_success_does_not_import_renderer_dependencies(self):
         command=[sys.executable,'-B','-c',
@@ -313,6 +320,23 @@ class QuickLosslessTests(unittest.TestCase):
 
 
 class DirectOptimizationTests(unittest.TestCase):
+    def test_construction_retains_original_decimal_operands(self):
+        from decimal import Decimal
+        from lossless_verify import _ExactFloat, strict_reader
+        from pdf_runtime import RunBudget
+        from quick_lossless import direct_candidate
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);source=root/'source.pdf'
+            value='100.1234567890123456789'
+            with PdfWriter() as writer:
+                page=writer.add_blank_page(100,100)
+                page['/MediaBox'][2]=_ExactFloat(value)
+                writer.write(source)
+            candidate,_=direct_candidate(source,root,qpdf_identity(),RunBudget(),
+                                          lambda name, operation:operation(),{})
+            with strict_parsing(),strict_reader(candidate) as reader:
+                self.assertEqual(reader.pages[0]['/MediaBox'][2].exact_decimal,Decimal(value))
+
     def setUp(self):
         from test_inline_handwriting import fixture
         self.temp=tempfile.TemporaryDirectory(dir=Path(__file__).parent);self.addCleanup(self.temp.cleanup)
@@ -323,7 +347,8 @@ class DirectOptimizationTests(unittest.TestCase):
 
     def test_inlining_cleanup_and_packing_remain_without_any_benchmarks(self):
         original=self.source.read_bytes()
-        with patch('viewing_copy.benchmarks',side_effect=AssertionError('benchmark ran')),\
+        with patch.dict('os.environ', {'PDF_PDFJS_BATCHED_GC': '1'}),\
+             patch('viewing_copy.benchmarks',side_effect=AssertionError('benchmark ran')),\
              patch('viewing_copy.choose_candidate',side_effect=AssertionError('candidate tournament ran')),\
              patch('viewing_copy.benchmark_worker',side_effect=AssertionError('render benchmark ran')):
             optimize_direct(self.source,self.output)
@@ -334,6 +359,7 @@ class DirectOptimizationTests(unittest.TestCase):
         self.assertEqual(self.source.read_bytes(),original)
         self.assertTrue(report['verification']['complete']);self.assertTrue(report['verification']['exact'])
         self.assertTrue(all(page['exact'] for page in report['pdfjs_all_pages']))
+        self.assertEqual(report['acceptance_context']['pdfjs_verifier_gc_interval'], 4)
         self.assertEqual(report['rendering_performance'],'not measured')
 
     def test_ascii85_parent_does_not_block_other_inlining_or_cleanup(self):
@@ -364,6 +390,75 @@ class DirectOptimizationTests(unittest.TestCase):
         self.assertEqual(report['status'],'optimized')
         self.assertEqual(report['transformations']['inlined_form_calls'],0)
         self.assertIn('safe deduplication',report['pipeline'])
+
+    def test_direct_writer_allocation_requires_an_independent_source_index(self):
+        import logging
+        from pdf_runtime import filehash
+
+        rich_fixture(self.source)
+        original_hash=filehash(self.source)
+        clone=PdfWriter.clone_reader_document_root
+
+        def extra_allocations(writer, reader):
+            clone(writer, reader)
+            source_size=reader.trailer['/Size']
+            while len(writer._objects)<=source_size:
+                writer._add_object(TextStringObject('Fixture allocation'))
+            logging.getLogger('pypdf._writer').warning(
+                f'Object count {len(writer._objects)} exceeds defined trailer size {source_size}')
+
+        with patch.object(PdfWriter,'clone_reader_document_root',extra_allocations):
+            optimize_direct(self.source,self.output)
+            rejected=self.root/'rejected.pdf'
+            with patch('tools.normalize_boox._verify_active_index',side_effect=UnsupportedPDF('Index disagreement')):
+                optimize_direct(self.source,rejected)
+        accepted=json.loads(self.output.with_suffix('.json').read_text())
+        proof=accepted['transformations']['writer_allocation_proof']
+        self.assertEqual(proof['input_sha256'],original_hash)
+        self.assertTrue(proof['active_index']['agreement'])
+        self.assertGreater(proof['cloned_objects'],proof['original_trailer_size'])
+        self.assertTrue(accepted['verification']['exact'])
+        self.assertEqual(filehash(self.source),original_hash)
+        self.assertEqual(filehash(self.output),accepted['output_sha256'])
+        self.assertFalse(rejected.exists())
+        self.assertIn('Index disagreement',rejected.with_suffix('.json').read_text())
+
+    def test_indirect_document_metadata_preserves_values_and_aliases(self):
+        from contextlib import closing
+        from lossless_verify import strict_reader
+        from test_inline_handwriting import fixture
+
+        writer, _, _ = fixture()
+        with closing(writer):
+            shared = writer._add_object(TextStringObject('Course notes'))
+            distinct = writer._add_object(TextStringObject('Course notes'))
+            writer._info[NameObject('/Title')] = shared
+            writer._info[NameObject('/Subject')] = shared
+            writer._info[NameObject('/Creator')] = distinct
+            writer.root_object[NameObject('/SharedTitle')] = shared
+            writer.root_object[NameObject('/SharedInfo')] = writer._info_obj
+            writer._add_object(TextStringObject('obsolete editor recovery data '*3000))
+            source = self.root/'indirect-info.pdf'
+            with source.open('xb') as stream:
+                writer.write(stream)
+
+        original = source.read_bytes()
+        optimize_direct(source,self.output)
+        report = json.loads(self.output.with_suffix('.json').read_text())
+        self.assertEqual(report['status'],'optimized',report.get('reason'))
+        self.assertEqual(source.read_bytes(),original)
+        self.assertTrue(report['verification']['exact'])
+        self.assertTrue(all(row['exact'] for row in report['pdfjs_all_pages']))
+        self.assertTrue(report['high_resolution_and_print']['detail']['exact'])
+        with strict_reader(self.output) as reader:
+            info = reader.trailer.raw_get('/Info')
+            title = info.get_object().raw_get('/Title')
+            for field in ('/Title','/Subject','/Creator'):
+                self.assertEqual(info.get_object()[field],'Course notes')
+            self.assertEqual(info,reader.root_object.raw_get('/SharedInfo'))
+            self.assertEqual(title,reader.root_object.raw_get('/SharedTitle'))
+            self.assertEqual(title,info.get_object().raw_get('/Subject'))
+            self.assertNotEqual(title,info.get_object().raw_get('/Creator'))
 
     def test_replaced_source_reuses_only_unchanged_page_comparison(self):
         from batch_workflow import plan_batch

@@ -44,11 +44,16 @@ if errorlevel 1 goto :node_missing
 echo Installing pinned PDF.js packages...
 call npm ci
 if errorlevel 1 goto :failed
+if not exist "node_modules\pdfjs-dist\legacy\build\pdf.mjs" goto :node_runtime_failed
+if not exist "node_modules\@napi-rs\canvas\package.json" goto :node_runtime_failed
+set "PDF_NODE_MODULES=%~dp0node_modules"
+node "%~dp0pdfjs_benchmark.mjs" unused.pdf 1 preflight 1 >nul 2>nul
+if errorlevel 1 goto :node_runtime_failed
 
 :complete
 echo.
 echo Setup complete. Open Create Viewing Copies.cmd to begin.
-if /i not "%~1"=="--quick" if not exist "C:\Program Files\Zen Browser\zen.exe" echo Note: Install Zen or Firefox and set PDF_BROWSER if the browser check cannot find it.
+if /i not "%~1"=="--quick" if not defined PDF_BROWSER if not exist "C:\Program Files\Mozilla Firefox\firefox.exe" echo Thorough needs Firefox. To use Zen instead, set PDF_BROWSER to its executable. Direct and Bitmap study are ready without a browser.
 pause
 exit /b 0
 
@@ -64,6 +69,10 @@ goto :failed
 
 :node_missing
 echo Node.js 22.13 or newer was not found. Install it from https://nodejs.org/ and run this setup again.
+goto :failed
+
+:node_runtime_failed
+echo The PDF.js packages did not load from this folder. Check the npm output and run setup again.
 goto :failed
 
 :qpdf_missing
