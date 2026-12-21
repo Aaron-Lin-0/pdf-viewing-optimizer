@@ -409,7 +409,7 @@ def verify_pdfjs_page(source,candidate,page,allow_edges=False,budget=None,node=N
 
 
 def verify_pdfjs(source,candidate,count,allow_edges=False,budget=None,node=None,workers=None,total_pages=None,*,
-                 collect_mismatches=False,_batched_gc=False):
+                 collect_mismatches=False,_batched_gc=False,_page_cache=False):
     if isinstance(count, int):
         page_numbers = list(range(1, count + 1))
         display_total = total_pages or count
@@ -432,6 +432,10 @@ def verify_pdfjs(source,candidate,count,allow_edges=False,budget=None,node=None,
             child.terminate();child.wait()
             raise ValueError('PDF.js verification worker timed out.') from exc
         if child.returncode:raise ValueError('PDF.js verification worker failed: '+error[-1500:])
+        if _page_cache:
+            for line in error.splitlines():
+                if line.startswith('PDF.js page cache disabled after memory pressure'):
+                    print(line,flush=True)
         if budget:budget.check('final PDF.js acceptance',(source,candidate))
         rows=[]
         for line in output.splitlines():
@@ -451,6 +455,7 @@ def verify_pdfjs(source,candidate,count,allow_edges=False,budget=None,node=None,
                      str(source),str(candidate),'compare-worker','1404']
             if allow_edges:command.append('edges')
             if _batched_gc:command.append('batched-gc')
+            if _page_cache:command.append('page-cache')
             processes.append(subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                                                stderr=subprocess.PIPE,text=True,
                                                creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)))

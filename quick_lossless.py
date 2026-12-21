@@ -17,6 +17,9 @@ from pdf_runtime import (temporary_directory, RunBudget, TimeBudgetExceeded, Dis
 from rust_optimizer import FlpdfPacker, RustDirectBackend, backend_identity, configured_library
 
 
+PDFJS_PAGE_CACHE_POLICY = 'page-cleanup-v1'
+
+
 def acceptance_context(identity,optimizer='qpdf',budget=None,*,_rust=None,_packer=None):
     digest=hashlib.sha256();root=Path(__file__).resolve().parent
     names=['quick_lossless.py','lossless_verify.py','pdf_runtime.py','navigation.py']
@@ -51,6 +54,8 @@ def acceptance_context(identity,optimizer='qpdf',budget=None,*,_rust=None,_packe
                        node_sha256=filehash(node),renderer=renderer)
         if os.environ.get('PDF_PDFJS_BATCHED_GC') == '1':
             context['pdfjs_verifier_gc_interval'] = 4
+        if os.environ.get('PDF_PDFJS_PAGE_CACHE') == '1':
+            context['pdfjs_verifier_cache'] = PDFJS_PAGE_CACHE_POLICY
     if rust_path is not None:
         context['rust_backend'] = _rust.identity if _rust is not None else backend_identity(rust_path)
     if packer is not None:
@@ -112,10 +117,12 @@ VERIFICATION_CHUNK_SIZE = 30
 
 def verify_pdfjs_chunked(source, candidate, pages, allow_edges=False, budget=None, workers=None,
                           threshold=VERIFICATION_CHUNK_PAGE_THRESHOLD, chunk_size=VERIFICATION_CHUNK_SIZE,*,
-                          _batched_gc=False):
+                          _batched_gc=False,_page_cache=False):
     """Verify PDF.js appearance across pages, chunking into sequential batches when pages exceed threshold."""
     from viewing_copy import verify_pdfjs
     tuning = {'_batched_gc':True} if _batched_gc else {}
+    if _page_cache:
+        tuning['_page_cache'] = True
     total_pages = pages if isinstance(pages, int) else len(pages)
     if total_pages > threshold:
         all_records = []
@@ -169,10 +176,12 @@ def verify_direct(source,candidate,manifest,budget,working,stage,report,*,_sourc
     proof=stage('verify preserved content on every page',preserve)
     if not proof['exact']:raise ValueError('Direct optimization requires identical tested pixels.')
     pages=len(proof['pages'])
-    batched_gc = report.get('acceptance_context', {}).get('pdfjs_verifier_gc_interval')==4
+    context = report.get('acceptance_context', {})
+    batched_gc = context.get('pdfjs_verifier_gc_interval')==4
+    page_cache = context.get('pdfjs_verifier_cache')==PDFJS_PAGE_CACHE_POLICY
     report['pdfjs_all_pages']=stage('PDF.js appearance on every page',
         lambda:verify_pdfjs_chunked(source,candidate,pages,allow_edges=False,budget=budget,workers=workers,
-                                    _batched_gc=batched_gc))
+                                    _batched_gc=batched_gc,_page_cache=page_cache))
     samples=sorted({1,(pages+1)//2,pages})
     def details():
         page,crop=detail_crop(source,samples)

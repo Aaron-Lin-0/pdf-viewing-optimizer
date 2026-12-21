@@ -11,7 +11,7 @@ Original files and existing output/report files are never overwritten. No person
 1. Download the Windows ZIP from [GitHub Releases](https://github.com/Aaron-Lin-0/pdf-viewing-optimizer/releases) and choose **Extract All**. Use the README in the extracted ZIP for that release's controls and options.
 2. Install Python 3.10 or newer and Node.js 22.13 or newer. Run **Setup Dependencies.cmd** in the extracted folder. Wait for **Setup complete**.
 3. Open **Create Viewing Copies.cmd**. Drop PDFs into the window or choose files. Select **Bitmap study copy (pages as images)** for supported notes you read at normal zoom. Choose **Direct lossless cleanup** when you need searchable text, sharp zoom or editable annotations.
-4. Select **Review and run…**. Check the planned destinations, then select **Start batch**.
+4. Select **Review and run…**. Check the planned destinations, then select **Start batch**. Open **Show details** for setup checks, inspection, the activity log and Thorough settings.
 5. Use **Open PDF** for a saved copy or **Open report** for a reports-only result. If the app couldn't make a copy, keep using the original.
 
 | Mode | When to choose it |
@@ -23,7 +23,9 @@ Original files and existing output/report files are never overwritten. No person
 ## Experimental bitmap study copies
 
 Choose **Bitmap study copy (pages as images)** in the GUI, then choose paper size
-and resolution and review the declared losses. Or run:
+and resolution. Use **Preview quality…** to compare a page and its close-up at
+the same scale before choosing **Review and run…** for the eligibility checks.
+Or run:
 
 ```powershell
 .\.venv\Scripts\python.exe optimize_pdf.py input.pdf study.pdf --viewing-copy --viewing-profile bitmap --study-paper letter --study-dpi 300
@@ -34,12 +36,22 @@ US Tabloid or **Original size** (`--study-paper source`). Start at 300 DPI. High
 DPI helps with fine detail and can make larger files. If review flags a page as
 too large, choose a smaller paper size or a lower DPI.
 
+Bitmap can render several pages of the same PDF at once. It selects up to six
+processes based on the page count, available RAM and logical CPUs. Small jobs
+and machines with limited or unknown memory use one process. The Rust-assisted
+build converts and compresses supported pixel formats directly from PDFium.
+Idle workers take the next group as soon as another group finishes. Pages
+are written in order. Verified jobs can reuse the drawing checks from Review
+when the original and prepared snapshot match exactly.
+
 Bitmap rasterizes visible standard Ink and recognized BOOX handwriting
 annotations. The copy loses individual stroke editing, layer switching and
 vector detail at high zoom. Compare equations and small marks with the original.
-For fonts or searchable text, explicitly select **Flatten text** or add
+For text or fonts in use, explicitly select **Flatten text** or add
 `--study-flatten-text`. The copy then loses search, selection, copying and OCR.
-Links, comments, forms, hidden layers and positional bookmarks are unsupported.
+Unused simple Type 1 font declarations, empty field lists and direct whole-page
+opening destinations are supported. Links, comments, live forms, hidden layers
+and positional bookmarks are unsupported.
 Flat and nested whole-page bookmarks, labels, attachments and metadata are
 retained. [Bitmap contract](docs/design.md#experimental-bitmap-study-contract-bitmap-study-2)
 
@@ -59,7 +71,7 @@ safe change with enough potential to clear its speed gate.
 | [Comparison guide](docs/comparison.md) | Existing research runner, setup, measurements and limitations |
 | [Rust probes](docs/roadmap.md#windows-probe-executable) | Experimental Windows GUI and CLI for navigation and token checks |
 | [Rust-backed optimizer](docs/roadmap.md#rust-backed-direct-optimizer) | Full Windows application with experimental Rust acceleration in Direct mode |
-| [Optional Rust packing and Bitmap compression](docs/roadmap.md#optional-flpdf-packing) | Feature build, native packing, saved-pixel checks and qpdf fallback |
+| [Optional Rust packing and Bitmap acceleration](docs/roadmap.md#optional-flpdf-packing) | Native snapshot parsing, drawing checks, pixel conversion and compression, saved-pixel checks and qpdf fallback |
 | [Testing](docs/testing.md) | Current verification commands and generated fixtures |
 | [Validation](docs/validation.md) | Dated historical production audit; not live run status |
 | [Original comparison contract](docs/optimizer-comparison-handoff.md) | Historical requirements reference; not the active work queue |
@@ -105,9 +117,9 @@ Independent all-page fidelity to BOOX tablet exports remains open.
 
 On Windows, open **Create Viewing Copies.cmd** and drop files into the window or
 choose files. Dropping PDFs onto the launcher in File Explorer also opens them.
-After each
-picker, choose whether to add files from another folder; canceling a later picker keeps
-the files already selected. Adjust the mode, optimizer, or applicable worker settings
+Choose files again to add more from another folder. In the file list, press
+**Delete** to remove highlighted rows or **Ctrl+C** to copy their full paths.
+Canceling the picker keeps the current list. Adjust the mode and copy settings
 with the PDFs selected, then choose **Review and run…**. Review each source-to-output
 mapping before starting, or choose **Back to settings** to make changes without
 selecting the PDFs again. Leave the window open while they are processed sequentially. Duplicate selections collapse
@@ -157,8 +169,10 @@ and bundled qpdf 12.4.2. It does not require PyMuPDF or a browser.
 For Direct and Bitmap without Thorough's dependencies, run
 `& '.\Setup Dependencies.cmd' --quick` in PowerShell from the program folder.
 Running setup without that argument installs the Thorough dependencies as well.
-**Check setup** repeats that check. Keyboard shortcuts are Alt+M for mode, Alt+S for setup, Alt+O for the optimizer, Alt+P to choose files, Alt+R to review the batch, Alt+I to inspect drawing opportunities, Alt+G to
-toggle parallel generation, Alt+T to stop after the current file, and Ctrl+L to focus the activity log. Long mappings are
+Open **Show details** for **Check setup**, **Inspect PDF…**, and the activity
+log. In Thorough mode this area also contains the optimizer and verification
+worker controls. Keyboard shortcuts are Alt+M for mode, Alt+S for setup, Alt+O for the optimizer, Alt+P to choose files, Alt+R to review the batch, Alt+I to inspect drawing opportunities, Alt+G to
+toggle parallel generation, Alt+T to stop after the current file, and Ctrl+L to open and focus the activity log. Long mappings are
 shown in a resizable, scrollable review window offset from the main window's current position.
 **Inspect PDF** reads drawing opportunities without creating a copy. It shows
 elapsed time and overall progress, with the current page shown in the status line.

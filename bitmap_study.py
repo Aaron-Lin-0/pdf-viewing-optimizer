@@ -1,19 +1,26 @@
 """Opt-in finite-resolution study copies; exact profiles never call this module."""
 import hashlib
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
+from functools import partial
 import importlib.metadata
+from io import BytesIO
 import json
 import math
 from pathlib import Path
 import re
 import shutil
 from time import monotonic
-import zlib
 
+from bitmap_eligibility import UnsupportedStudyFeature, check_catalog, check_feature_inventory
+from bitmap_render import raster_geometry, raster_geometry_for_size, rasterize_pages
 from lossless_verify import MAX_DECODED_BYTES, MAX_FILE_BYTES, UnsupportedPDF, _stream_digest, strict_parsing, strict_reader
 from pdf_runtime import BITMAP_PAPERS, RunBudget, check_qpdf, filehash, qpdf_identity, temporary_directory, _run, build_qpdf_candidate
 from rust_optimizer import FlpdfPacker, RustBitmapDeflater
-from tools.normalize_boox import CLASSIC_INCREMENTAL_POLICY, STREAM_INCREMENTAL_POLICY, open_direct_input, snapshot_preparation
+from tools.bitmap_objects import preload_classic_objects
+from tools.normalize_boox import (CLASSIC_INCREMENTAL_POLICY, STREAM_INCREMENTAL_POLICY, _flat_bitmap_index,
+                                  open_direct_input, snapshot_preparation)
 
 CONTRACT = 'bitmap-study-2'
 MAX_ENCODED_IMAGE_BYTES = MAX_FILE_BYTES // 2
@@ -22,11 +29,6 @@ LOSSES = ('Pages become images. Zoom and print detail are limited, layer switchi
           'Handwriting annotations become pixels and lose editability in the copy. '
           'Links, comments, forms and hidden layers are unsupported.')
 TEXT_LOSS = 'Visible text becomes pixels. Text search, selection, copying and OCR are lost in the study copy.'
-
-
-class UnsupportedStudyFeature(ValueError):
-    def __init__(self, message):
-        super().__init__(message + ' Try Direct for this file.')
 
 
 def study_losses(flatten_text):
@@ -43,8 +45,8 @@ def settings(paper='letter', dpi=300, flatten_text=False):
 
 def acceptance_context(options, identity=None, *, _packer=None, _deflater=None):
     root = Path(__file__).resolve().parent
-    names = ('bitmap_study.py', 'optimize_pdf.py', 'pdf_runtime.py', 'lossless_verify.py', 'navigation.py',
-             'viewing_copy.py', 'tools/normalize_boox.py')
+    names = ('bitmap_study.py', 'bitmap_render.py', 'bitmap_eligibility.py', 'annotation_ink.py', 'optimize_pdf.py', 'pdf_runtime.py', 'lossless_verify.py', 'navigation.py',
+             'viewing_copy.py', 'tools/normalize_boox.py', 'tools/bitmap_objects.py')
     packer = _packer or FlpdfPacker.configured()
     deflater = _deflater or RustBitmapDeflater.configured()
     if packer is not None or deflater is not None:
@@ -93,7 +95,7 @@ def simple_ink_resources(appearance):
             and inlineable(appearance))
 
 
-def check_drawing_resources(page, reader, annotation_forms=()):
+def check_drawing_resources(page, reader, annotation_forms=(), *, scanner=None, flatten_text=False):
     """Resolve resources used by page drawing before a renderer can omit them."""
     from pypdf.generic import ArrayObject, ContentStream, DictionaryObject, NameObject, NullObject, StreamObject
 
@@ -145,6 +147,8 @@ def check_drawing_resources(page, reader, annotation_forms=()):
         color(value['/ColorSpace'], resources)
 
     def font(value):
+        if not flatten_text:
+            raise ValueError('Font-bearing input may contain search text. Enable Flatten text for a bitmap copy, or use Direct.')
         if not isinstance(value, DictionaryObject) or value.get('/Subtype') not in (
                 '/Type1', '/MMType1', '/TrueType', '/Type0'):
             raise UnsupportedStudyFeature('Unsupported drawing font.')
@@ -182,7 +186,10 @@ def check_drawing_resources(page, reader, annotation_forms=()):
             return
         nested = (*active, id(stream))
         content = stream if isinstance(stream, ContentStream) else ContentStream(stream, reader)
-        for operands, op in content.operations:
+        operations = scanner.operations(content) if scanner is not None else content.operations
+        for operands, op in operations:
+            if not flatten_text and op in (b'BT', b'Tj', b'TJ', b"'", b'"'):
+                raise ValueError('Font-bearing input may contain search text. Enable Flatten text for a bitmap copy, or use Direct.')
             if op == b'Tf':
                 if len(operands) != 2:
                     raise ValueError('Invalid font selection operands.')
@@ -346,28 +353,20 @@ def study_handwriting(page, visible_layers, page_number):
     return len(references), appearances
 
 
-def inventory(reader, *, flatten_text=False, progress=None):
-    from navigation import _current_objects
+def inventory(reader, *, flatten_text=False, progress=None, scanner=None):
     from pypdf.generic import ArrayObject, DictionaryObject, IndirectObject, NameObject
     root = reader.trailer['/Root']
-    # shortcut: positional navigation needs a calibrated coordinate mapper before support expands.
-    if any(key in root for key in ('/AcroForm', '/OpenAction', '/AA', '/Dests', '/StructTreeRoot')):
-        raise UnsupportedStudyFeature('Study copy does not yet support forms, actions, named targets or tagged content.')
+    page_ids = {(page.indirect_reference.idnum, page.indirect_reference.generation) for page in reader.pages}
+    check_catalog(root, page_ids)
     names = root['/Names'] if '/Names' in root else {}
     if any(key != '/EmbeddedFiles' for key in names):
         raise UnsupportedStudyFeature('Study copy supports attachment names only; other named features are unsupported.')
-    for obj in _current_objects(reader):
-        if not isinstance(obj, DictionaryObject): continue
-        if obj.get('/Type') == '/OCMD':
-            raise UnsupportedStudyFeature('Optional-content membership expressions need separate study-copy qualification.')
-        if not flatten_text and (obj.get('/Type') == '/Font' or obj.get('/Font')):
-            raise ValueError('Font-bearing input may contain search text. Enable Flatten text for a bitmap copy, or use Direct.')
+    check_feature_inventory(reader, flatten_text)
     outline = root.get('/Outlines')
     bookmark = outline.get_object().get('/First') if outline else None
     visited = set()
     pending = [bookmark] if bookmark else []
     page_count = len(reader.pages)
-    page_ids = {(page.indirect_reference.idnum, page.indirect_reference.generation) for page in reader.pages}
     while pending:
         node = pending.pop().get_object()
         if not isinstance(node, DictionaryObject) or id(node) in visited:
@@ -402,7 +401,7 @@ def inventory(reader, *, flatten_text=False, progress=None):
     for page_number, page in enumerate(reader.pages, 1):
         count, appearances = study_handwriting(page, visible_layers, page_number)
         ink_counts.append(count)
-        check_drawing_resources(page, reader, appearances)
+        check_drawing_resources(page, reader, appearances, scanner=scanner, flatten_text=flatten_text)
         if progress is not None:
             progress(page_number, page_count)
     return {'pages': page_count, 'flattened_layers': len(groups),
@@ -410,51 +409,134 @@ def inventory(reader, *, flatten_text=False, progress=None):
 
 
 def _raster_geometry(reader_page, page, paper, dpi):
-    # PDFium reports canvas units before the PDF page's physical unit is applied.
     unit = float(reader_page['/UserUnit']) if '/UserUnit' in reader_page else 1
-    canvas_width, canvas_height = page.get_size()
-    sw, sh = canvas_width * unit, canvas_height * unit
-    pw, ph = BITMAP_PAPERS[paper][1] or (sw, sh)
-    if not all(math.isfinite(v) and v > 0 for v in (unit, sw, sh, pw, ph)):
-        raise ValueError('This PDF has an invalid page size.')
-    scale = min(pw / sw, ph / sh)
-    render_scale = scale * unit * dpi / 72
-    pixels = math.ceil(canvas_width * render_scale) * math.ceil(canvas_height * render_scale)
-    if pixels > 40_000_000:
-        raise ValueError('This page is too large at the selected paper size and resolution. Choose a smaller paper size or a lower DPI.')
-    return pw, ph, sw * scale, sh * scale, render_scale, pixels
+    return raster_geometry(unit, page, paper, dpi)
 
 
 @contextmanager
-def open_bitmap_input(source, budget=None):
-    with open_direct_input(source, budget) as (reader, policy):
+def open_bitmap_input(source, budget=None, *, input_progress=None, scanner=None, cache_scope=None):
+    preload = partial(preload_classic_objects, budget=budget, progress=input_progress, scanner=scanner,
+                      cache_scope=cache_scope)
+    with open_direct_input(source, budget, _bitmap_preload=preload) as (reader, policy):
         if policy not in (False, True, CLASSIC_INCREMENTAL_POLICY, STREAM_INCREMENTAL_POLICY):
             raise UnsupportedPDF('This PDF save layout requires Direct optimization.')
         yield reader, policy
 
 
-def preflight(source, *, paper='letter', dpi=300, flatten_text=False, progress=None):
+def _reader_sha256(reader):
+    if isinstance(reader.stream, BytesIO):
+        with reader.stream.getbuffer() as data:
+            return hashlib.sha256(data).hexdigest()
+    return None
+
+
+def _check_retained_snapshot(reader, path, proof):
+    expected = proof['output_sha256']
+    if proof.get('snapshot_scan', {}).get('syntax_workers') == 2:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            on_disk = pool.submit(filehash, path)
+            hashes = _reader_sha256(reader), on_disk.result()
+    else:
+        hashes = _reader_sha256(reader), filehash(path)
+    if hashes != (expected, expected):
+        raise ValueError('Retained Bitmap reader does not match the verified snapshot.')
+
+
+def preflight(source, *, paper='letter', dpi=300, flatten_text=False, progress=None,
+              _reviewed_source_sha256=None):
     import pypdfium2 as pdfium
 
-    settings(paper, dpi, flatten_text)
-    with open_bitmap_input(source) as (reader, snapshot):
-        summary = inventory(reader, flatten_text=flatten_text, progress=progress)
+    options = settings(paper, dpi, flatten_text)
+    backend = RustBitmapDeflater.configured()
+    with open_bitmap_input(source, scanner=backend.snapshot_scanner if backend else None) as (reader, snapshot):
+        summary = inventory(reader, flatten_text=flatten_text, progress=progress,
+                            scanner=backend.drawings if backend else None)
+        if backend:
+            backend.check_identity()
         summary['current_revision'] = snapshot
         with pdfium.PdfDocument(source) as document:
             if len(document) != summary['pages']:
                 raise ValueError('The PDF readers disagree about the number of pages.')
             minimum_bytes = 0
             for index, reader_page in enumerate(reader.pages):
-                with closing(document[index]) as page:
-                    try:
-                        *_, pixels = _raster_geometry(reader_page, page, paper, dpi)
-                    except ValueError as exc:
-                        raise ValueError(f'Page {index + 1}. {exc}') from exc
-                    minimum_bytes += pixels
-                    if minimum_bytes > MAX_DECODED_BYTES:
-                        raise ValueError(f'By page {index + 1}, even grayscale images exceed the study copy’s decoded-image limit. '
-                                         'Choose a smaller paper size, lower the DPI, or use Direct.')
+                try:
+                    if flatten_text:
+                        # Review needs only the effective canvas in this mode.
+                        # Loading the page parses its drawing streams again.
+                        unit = float(reader_page['/UserUnit']) if '/UserUnit' in reader_page else 1
+                        *_, pixels = raster_geometry_for_size(unit, document.get_page_size(index), paper, dpi)
+                    else:
+                        with closing(document[index]) as page:
+                            with closing(page.get_textpage()) as text:
+                                if text.count_chars():
+                                    raise ValueError('Searchable text requires Flatten text for a bitmap copy. Use Direct to keep it searchable.')
+                            *_, pixels = _raster_geometry(reader_page, page, paper, dpi)
+                except ValueError as exc:
+                    raise ValueError(f'Page {index + 1}. {exc}') from exc
+                minimum_bytes += pixels
+                if minimum_bytes > MAX_DECODED_BYTES:
+                    raise ValueError(f'By page {index + 1}, even grayscale images exceed the study copy’s decoded-image limit. '
+                                     'Choose a smaller paper size, lower the DPI, or use Direct.')
+        if _reviewed_source_sha256 is not None:
+            if filehash(source) != _reviewed_source_sha256:
+                raise ValueError('Original changed during Bitmap review.')
+            # Predict the exact snapshot bytes without keeping private document data.
+            flat = _flat_bitmap_index(reader) if snapshot == CLASSIC_INCREMENTAL_POLICY else None
+            if (not snapshot or flat is not None) and _reader_sha256(reader) == _reviewed_source_sha256:
+                try:
+                    context = acceptance_context(options, _deflater=backend)
+                except (OSError, ValueError):
+                    # If the tool identity is unavailable, run intake in the child as usual.
+                    pass
+                else:
+                    evidence = {'source_sha256': _reviewed_source_sha256, 'context': context,
+                                'inventory': summary, 'inventory_sha256': _inventory_digest(summary)}
+                    if flat is not None:
+                        start, table = flat
+                        with reader.stream.getbuffer() as data:
+                            digest = hashlib.sha256(data[:start])
+                        digest.update(table)
+                        evidence['snapshot_sha256'] = digest.hexdigest()
+                    return {**summary, '_review_evidence': evidence}
         return summary
+
+
+def _inventory_digest(summary):
+    return hashlib.sha256(json.dumps(summary, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def _review_inventory(evidence, source_hash, context, reader, proof=None):
+    if (not isinstance(evidence, dict) or evidence.get('source_sha256') != source_hash or
+            evidence.get('context') != context):
+        return None
+    summary = evidence.get('inventory')
+    if (not isinstance(summary, dict) or
+            any(type(summary.get(k)) is not int or summary[k] < 0 for k in ('pages', 'flattened_layers', 'bookmarks')) or
+            summary['pages'] != len(reader.pages)):
+        return None
+    counts = summary.get('page_ink_counts')
+    attachments = summary.get('attachments')
+    if (not isinstance(counts, list) or len(counts) != summary['pages'] or
+            any(type(count) is not int or count < 0 for count in counts) or
+            not isinstance(attachments, list) or any(not isinstance(name, str) for name in attachments)):
+        return None
+    expected = source_hash
+    if proof is not None:
+        if (summary.get('current_revision') != CLASSIC_INCREMENTAL_POLICY
+                or proof.get('policy') != CLASSIC_INCREMENTAL_POLICY
+                or proof.get('snapshot_method') != 'flat-classic-index'
+                or proof.get('source_sha256') != source_hash or proof.get('pages') != summary['pages']
+                or proof.get('active_index', {}).get('agreement') is not True
+                or proof.get('preservation', {}).get('complete') is not True
+                or proof['preservation'].get('identity_preserved') is not True
+                or not proof.get('output_sha256') or evidence.get('snapshot_sha256') != proof['output_sha256']):
+            return None
+        expected = proof['output_sha256']
+    elif summary.get('current_revision') is not False or 'snapshot_sha256' in evidence:
+        return None
+    if evidence.get('inventory_sha256') != _inventory_digest(summary) or _reader_sha256(reader) != expected:
+        return None
+    return {key: summary[key] for key in ('pages', 'flattened_layers', 'bookmarks', 'attachments', 'page_ink_counts')}
 
 
 def feature_signature(reader, ink_counts=()):
@@ -551,14 +633,68 @@ def verify_xref_snapshot(source, snapshot, reader, number, offset, budget):
 
 
 
+def _verify_pixels(data, expected, sha256, check):
+    # The writer already bounded the sum of expected sizes. Enforce each
+    # reservation during inflation so malformed pages cannot borrow another's.
+    work = [0]
+
+    def check_block():
+        if work[0] > expected:
+            raise ValueError('Saved study image changed.')
+        check('image verification')
+
+    count, digest = _stream_digest(data, True, check_block, work)
+    if count != expected or digest.hex() != sha256:
+        raise ValueError('Saved study image changed.')
+
+
+def _verify_images(saved, records, check, workers):
+    # Only the caller touches pypdf. Keep at most one encoded payload per
+    # worker in flight and acknowledge successful pages in document order.
+    pending = deque()
+
+    def finish():
+        page_number, task = pending.popleft()
+        if task is not None:
+            task.result()
+        print(f"Study pages verified: {page_number}/{len(records)}", flush=True)
+
+    with ExitStack() as stack:
+        pool = stack.enter_context(ThreadPoolExecutor(max_workers=workers)) if workers > 1 else None
+        for page, record in zip(saved.pages, records):
+            check('image verification')
+            image = page['/Resources']['/XObject']['/StudyImage']
+            if image.get('/Filter') != '/FlateDecode' or '/DecodeParms' in image:
+                raise ValueError('Unexpected transport for saved study image.')
+            width, height = record['pixels']
+            channels = 1 if record['color'] == 'L' else 3
+            if ([image['/Width'], image['/Height']] != record['pixels'] or
+                    hashlib.sha256(page.get_contents().get_data()).hexdigest() != record['content_sha256'] or
+                    list(map(float, page.mediabox)) != [0, 0, *record['paper_points']] or
+                    list(map(float, page.cropbox)) != [0, 0, *record['paper_points']] or
+                    page.rotation != 0 or page.get('/UserUnit', 1) != 1 or
+                    image['/BitsPerComponent'] != 8 or image['/ColorSpace'] !=
+                    ('/DeviceGray' if record['color'] == 'L' else '/DeviceRGB')):
+                raise ValueError('Saved study image changed.')
+            args = (image._data, width * height * channels, record['image_sha256'], check)
+            if pool:
+                task = pool.submit(_verify_pixels, *args)
+            else:
+                _verify_pixels(*args)
+                task = None
+            pending.append((record['page'], task))
+            if len(pending) == workers:
+                finish()
+        while pending:
+            finish()
+
+
 def optimize_bitmap(source, destination, expected_source_sha256=None, checkpoint=None,
                     time_budget_seconds=None, disk_budget_bytes=None, *, paper='letter', dpi=300, flatten_text=False,
-                    skip_verification=False):
+                    skip_verification=False, _review_evidence=None):
     from pypdf import PdfWriter
     from pypdf.generic import (ArrayObject, DictionaryObject, NameObject, NumberObject, FloatObject,
                                DecodedStreamObject, EncodedStreamObject)
-    from PIL import ImageChops
-    import pypdfium2 as pdfium
 
     options = settings(paper, dpi, flatten_text)
     source = Path(source).expanduser().absolute()
@@ -614,12 +750,30 @@ def optimize_bitmap(source, destination, expected_source_sha256=None, checkpoint
         deflater = RustBitmapDeflater.configured()
         if deflater is not None:
             report['bitmap_compression'] = {'rust_pages': 0, 'python_pages': 0}
-        with ExitStack() as readers:
-            reader, snapshot = readers.enter_context(open_bitmap_input(source, budget))
+        with ExitStack() as retained, ExitStack() as readers:
+            saved_reader = None
+
+            def keep_snapshot(candidate, scope):
+                nonlocal saved_reader
+                # Only an in-memory reader can outlive the temporary snapshot file.
+                if isinstance(candidate.stream, BytesIO):
+                    retained.enter_context(scope.pop_all())
+                    saved_reader = candidate
+
+            def input_progress(done, total):
+                print(f'Study input objects scanned: {done}/{total}', flush=True)
+
+            reader, snapshot = readers.enter_context(open_bitmap_input(
+                source, budget, input_progress=input_progress, scanner=deflater.snapshot_scanner if deflater else None,
+                cache_scope=retained))
+            if hasattr(reader, 'bitmap_input_scan'):
+                report['input_scan'] = reader.bitmap_input_scan
             if snapshot:
                 stage('study current-revision snapshot')
                 prepared = working/'current.pdf'
-                prepare, _ = snapshot_preparation(snapshot, reader)
+                prepare, _ = snapshot_preparation(snapshot, reader, for_bitmap=True,
+                                                  retain_snapshot_reader=keep_snapshot,
+                                                  snapshot_scanner=deflater.snapshot_scanner if deflater else None)
                 proof = prepare(source, prepared, identity=identity, budget=budget, expected_source_sha256=source_hash)
                 proof.pop('path')
             else:
@@ -628,68 +782,73 @@ def optimize_bitmap(source, destination, expected_source_sha256=None, checkpoint
             if prepared != source:
                 readers.close()
                 readers.enter_context(strict_parsing())
-                reader = readers.enter_context(strict_reader(prepared))
+                if saved_reader is None:
+                    reader = readers.enter_context(strict_reader(prepared))
+                else:
+                    _check_retained_snapshot(saved_reader, prepared, proof)
+                    reader = saved_reader
+                    report['snapshot_reader_reused'] = True
             def drawing_progress(done, total):
                 check('study drawing checks')
                 print(f'Study drawing pages checked: {done}/{total}', flush=True)
 
             stage('study drawing checks')
-            report['inventory'] = inventory(reader, flatten_text=flatten_text, progress=drawing_progress)
+            context = acceptance_context(options, identity, _packer=packer, _deflater=deflater) if not skip_verification else None
+            reviewed_inventory = None
+            if (expected_source_sha256 is not None and _review_evidence is not None and
+                    context is not None and (prepared == source or snapshot == CLASSIC_INCREMENTAL_POLICY)):
+                reviewed_inventory = _review_inventory(_review_evidence, source_hash, context, reader, proof)
+            if reviewed_inventory is None:
+                scanner = deflater.drawings if deflater else None
+                report['inventory'] = inventory(reader, flatten_text=flatten_text, progress=drawing_progress,
+                                                scanner=scanner)
+                if scanner is not None:
+                    report['drawing_checks'] = scanner.counts
+            else:
+                report['inventory'] = reviewed_inventory
+                report['review_inventory_reused'] = True
+                drawing_progress(len(reader.pages), len(reader.pages))
             ink_counts = report['inventory']['page_ink_counts']
             report['ink_annotations_flattened'] = sum(ink_counts)
             if not skip_verification:
                 expected_features = feature_signature(reader, ink_counts)
-                report['acceptance_context'] = acceptance_context(options, identity, _packer=packer, _deflater=deflater)
+                report['acceptance_context'] = context
             stage('study writer preparation')
+            page_units = tuple(float(page['/UserUnit']) if '/UserUnit' in page else 1 for page in reader.pages)
             drop_replaced_page_payloads(reader)
             with closing(PdfWriter(clone_from=reader)) as writer:
+                # The writer owns its cloned resources. PDFium reopens the
+                # prepared bytes, so free both parser caches before sizing the pool.
+                readers.close()
+                retained.close()
                 writer._root_object.pop('/OCProperties', None)
                 page_count = len(writer.pages)
+                if page_count != len(page_units) or page_count != len(ink_counts):
+                    raise ValueError('Unexpected page count after cloning.')
                 encoded_bytes = decoded_bytes = 0
                 stage('study rasterization')
-                for index, target in enumerate(writer.pages):
-                    check('page rasterization')
-                    # Reopen per page to release accumulated renderer resources on dense notebooks.
-                    with pdfium.PdfDocument(prepared) as document:
-                        if len(document) != page_count: raise ValueError('Renderer page count disagrees with parser.')
-                        page = document[index]
-                        try:
-                            if ink_counts[index] and pdfium.raw.FPDFPage_GetAnnotCount(page.raw) != ink_counts[index]:
-                                raise ValueError(f'The PDF readers disagree about the handwriting on page {index+1}.')
-                            with closing(page.get_textpage()) as text:
-                                if text.count_chars():
-                                    if not flatten_text:
-                                        raise ValueError('Searchable text requires Flatten text for a bitmap copy. Use Direct to keep it searchable.')
-                                    report['pages_with_searchable_text_flattened'] += 1
-                            pw, ph, width, height, render_scale, _ = _raster_geometry(reader.pages[index], page, paper, dpi)
-                            bitmap = page.render(scale=render_scale, draw_annots=True)
-                            try:
-                                image = bitmap.to_pil().convert('RGB')
-                            finally:
-                                bitmap.close()
-                        finally:
-                            page.close()
-                    try:
-                        channels = image.split()
-                        gray = all(ImageChops.difference(channels[0], channel).getbbox() is None for channel in channels[1:])
-                        for channel in channels: channel.close()
-                        if gray:
-                            rgb = image; image = rgb.convert('L'); rgb.close()
-                        raw = image.tobytes()
-                        decoded_bytes += len(raw)
+                report['rasterization'] = {}
+                pages = rasterize_pages(prepared, page_units, ink_counts, options, deflater,
+                                        budget, check, report['rasterization'])
+                with closing(pages):
+                    for index, result in enumerate(pages):
+                        target = writer.pages[index]
+                        pw, ph, width, height = result.placement
+                        gray = result.mode == 'L'
+                        report['pages_with_searchable_text_flattened'] += int(result.had_text)
+                        decoded_bytes += result.size[0] * result.size[1] * (1 if gray else 3)
                         if decoded_bytes > MAX_DECODED_BYTES:
                             raise ValueError('Study document exceeds the total decoded image limit; choose lower DPI or split the input.')
-                        encoded = deflater.compress(raw) if deflater is not None else None
                         if deflater is not None:
-                            engine = 'python_pages' if encoded is None else 'rust_pages'
+                            engine = 'rust_pages' if result.native_compression else 'python_pages'
                             report['bitmap_compression'][engine] += 1
                         stream = EncodedStreamObject()
-                        stream._data = zlib.compress(raw, 6) if encoded is None else encoded
+                        stream._data = result.encoded
                         encoded_bytes += len(stream._data)
                         if encoded_bytes > MAX_ENCODED_IMAGE_BYTES:
                             raise ValueError('Study document exceeds the total encoded image limit; choose lower DPI or split the input.')
                         stream.update({NameObject('/Type'): NameObject('/XObject'), NameObject('/Subtype'): NameObject('/Image'),
-                                       NameObject('/Width'): NumberObject(image.width), NameObject('/Height'): NumberObject(image.height),
+                                       NameObject('/Width'): NumberObject(result.size[0]), NameObject('/Height'): NumberObject(result.size[1]),
                                        NameObject('/BitsPerComponent'): NumberObject(8), NameObject('/Filter'): NameObject('/FlateDecode'),
                                        NameObject('/ColorSpace'): NameObject('/DeviceGray' if gray else '/DeviceRGB')})
                         for key in (*RASTER_GEOMETRY_FIELDS, '/Annots'):
@@ -706,15 +865,14 @@ def optimize_bitmap(source, destination, expected_source_sha256=None, checkpoint
                         w, h, x, y = placement
                         content.set_data(f'q {w} 0 0 {h} {x} {y} cm /StudyImage Do Q\n'.encode())
                         target[NameObject('/Contents')] = writer._add_object(content)
-                        report['pages'].append({'page': index+1, 'pixels': list(image.size),
+                        report['pages'].append({'page': index+1, 'pixels': list(result.size),
                                                 'paper_points': [float(value.myrepr()) for value in paper_points],
-                                                'image_sha256': hashlib.sha256(raw).hexdigest(), 'color': image.mode,
+                                                'image_sha256': result.digest, 'color': result.mode,
                                                 'content_sha256': hashlib.sha256(content.get_data()).hexdigest(),
                                                 'placement_points': list(map(float, placement))})
-                    finally:
-                        image.close()
-                    del raw
-                    print(f'Study pages rasterized: {index+1}/{page_count}', flush=True)
+                        print(f'Study pages rasterized: {index+1}/{page_count}', flush=True)
+                if prepared != source and filehash(prepared) != (proof.get('output_sha256') or proof.get('snapshot_sha256')):
+                    raise ValueError('Prepared PDF changed during rasterization.')
                 candidate = working/'candidate.pdf'
                 from viewing_copy import _prune_unreachable
                 _prune_unreachable(writer)
@@ -726,25 +884,9 @@ def optimize_bitmap(source, destination, expected_source_sha256=None, checkpoint
             check_qpdf(path, identity, budget)
             with strict_parsing(), strict_reader(path) as saved:
                 if len(saved.pages) != len(report['pages']): raise ValueError('Page count changed.')
-                decoded_work = [0]
-                for page, record in zip(saved.pages, report['pages']):
-                    check('image verification')
-                    image = page['/Resources']['/XObject']['/StudyImage']
-                    if image.get('/Filter') != '/FlateDecode' or '/DecodeParms' in image:
-                        raise ValueError('Unexpected transport for saved study image.')
-                    count, digest = _stream_digest(image._data, True, lambda: check('image verification'), decoded_work)
-                    width, height = record['pixels']
-                    channels = 1 if record['color'] == 'L' else 3
-                    if (count != width * height * channels or digest.hex() != record['image_sha256'] or
-                            [image['/Width'], image['/Height']] != record['pixels'] or
-                            hashlib.sha256(page.get_contents().get_data()).hexdigest() != record['content_sha256'] or
-                            list(map(float, page.mediabox)) != [0, 0, *record['paper_points']] or
-                            list(map(float, page.cropbox)) != [0, 0, *record['paper_points']] or
-                            page.rotation != 0 or page.get('/UserUnit', 1) != 1 or
-                            image['/BitsPerComponent'] != 8 or image['/ColorSpace'] !=
-                            ('/DeviceGray' if record['color'] == 'L' else '/DeviceRGB')):
-                        raise ValueError('Saved study image changed.')
-                    print(f"Study pages verified: {record['page']}/{page_count}", flush=True)
+                workers = min(4, report['rasterization'].get('workers', 1))
+                report['image_verification_workers'] = workers
+                _verify_images(saved, report['pages'], check, workers)
                 if feature_signature(saved) != expected_features:
                     raise ValueError('Metadata, bookmarks, labels, attachments or retained private data changed.')
             return True

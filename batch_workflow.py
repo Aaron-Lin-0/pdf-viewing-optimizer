@@ -1,6 +1,6 @@
 """Plan and run verified viewing-copy jobs sequentially."""
 
-from dataclasses import dataclass, replace, asdict
+from dataclasses import dataclass, field, replace, asdict
 from datetime import date
 import ctypes
 import hashlib
@@ -21,6 +21,7 @@ from pdf_runtime import BITMAP_PAPERS
 ROOT = Path(__file__).resolve().parent
 DEFAULT_TIME_BUDGET_SECONDS = 6 * 60 * 60
 DEFAULT_DISK_BUDGET_BYTES = 10 * 1024 * 1024 * 1024
+MAX_BITMAP_REVIEW_BYTES = 1024 * 1024
 OPTIMIZER_LABELS = {
     'adaptive': 'PDF Viewing Optimizer (recommended)',
     'qpdf': 'qpdf — lossless compression only',
@@ -369,6 +370,7 @@ class Job:
     current_revision: bool | str = False
     study_flatten_text: bool = False
     skip_verification: bool = False
+    _bitmap_review: dict | None = field(default=None, repr=False, compare=False)
 
     @property
     def targets(self):
@@ -415,8 +417,9 @@ def plan_batch(sources,optimizer='adaptive',profile='thorough',progress=None,*,n
             if profile=='bitmap':
                 from bitmap_study import preflight
                 progress_options = {'progress': lambda done,total: page_progress(source,done,total)} if page_progress else {}
-                info=preflight(source, paper=study_paper, dpi=study_dpi, flatten_text=study_flatten_text, **progress_options)
-                job=replace(job,current_revision=info['current_revision'])
+                info=preflight(source, paper=study_paper, dpi=study_dpi, flatten_text=study_flatten_text,
+                               _reviewed_source_sha256=source_hash, **progress_options)
+                job=replace(job,current_revision=info['current_revision'],_bitmap_review=info.get('_review_evidence'))
             elif profile=='quick' and optimizer=='adaptive':
                 from tools.normalize_boox import validate_direct_input
                 _,current_revision=validate_direct_input(source)
@@ -430,6 +433,8 @@ def plan_batch(sources,optimizer='adaptive',profile='thorough',progress=None,*,n
             if recovered is None:
                 output = adjacent_output(source, reserved, profile)
                 recovered = replace(job, output=output, source_sha256=source_hash, status="ready")
+            elif recovered.status == 'ready' and job._bitmap_review is not None:
+                recovered = replace(recovered, _bitmap_review=job._bitmap_review)
             reserved.update(map(_path_key, recovered.targets))
             jobs.append(recovered)
         except Exception as exc:
@@ -516,6 +521,31 @@ def confirmation_text(jobs, verification_workers=None, resources=None, parallel_
     return "\n".join(lines)
 
 
+def _run_reviewed_bitmap():
+    """Private worker for evidence from the batch parent's anonymous pipe."""
+    from bitmap_study import optimize_bitmap
+    from pdf_runtime import DiskBudgetExceeded, TimeBudgetExceeded
+
+    source, output, source_hash, paper, dpi, flatten_text = sys.argv[1:]
+    data = sys.stdin.buffer.read(MAX_BITMAP_REVIEW_BYTES + 1)
+    try:
+        evidence = json.loads(data) if len(data) <= MAX_BITMAP_REVIEW_BYTES else None
+    except ValueError:
+        evidence = None
+    try:
+        optimize_bitmap(source, output, source_hash, Path(output).with_suffix('.checkpoint'),
+                        DEFAULT_TIME_BUDGET_SECONDS, DEFAULT_DISK_BUDGET_BYTES,
+                        paper=paper, dpi=int(dpi), flatten_text=flatten_text == 'True', _review_evidence=evidence)
+    except Exception as exc:
+        print(f'Error: {exc}', file=sys.stderr)
+        if isinstance(exc, TimeBudgetExceeded):
+            return 2
+        if isinstance(exc, DiskBudgetExceeded):
+            return 3
+        return 1
+    return 0
+
+
 def run_optimizer(job, emit, started, verification_workers=None, parallel_candidates=False):
     command = [sys.executable, str(ROOT / "optimize_pdf.py"), str(job.source), str(job.output),
                "--viewing-copy", "--expected-source-sha256", job.source_sha256,
@@ -541,11 +571,29 @@ def run_optimizer(job, emit, started, verification_workers=None, parallel_candid
     if job.input_kind == 'pdf' and verification_workers is not None:command.extend(("--verification-workers",str(verification_workers)))
     if job.input_kind == 'pdf' and parallel_candidates:command.append('--parallel-candidates')
     if job.skip_verification:command.append('--skip-verification')
+    review = None
+    if (job._bitmap_review is not None and job.input_kind == 'pdf' and job.profile == 'bitmap' and
+            job.optimizer == 'adaptive' and not job.skip_verification and
+            verification_workers is None and not parallel_candidates):
+        payload = json.dumps(job._bitmap_review)
+        if len(payload) <= MAX_BITMAP_REVIEW_BYTES:
+            review = payload
+            worker = 'from batch_workflow import _run_reviewed_bitmap; raise SystemExit(_run_reviewed_bitmap())'
+            command = [sys.executable, '-c', worker,
+                       str(job.source), str(job.output), job.source_sha256, job.study_paper, str(job.study_dpi),
+                       str(job.study_flatten_text)]
     last_error=None
     with subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True, errors="replace",
+                          stdin=subprocess.PIPE if review is not None else None,
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as child:
         started()
+        if review is not None:
+            try:
+                with child.stdin as stream:
+                    stream.buffer.write(review.encode('ascii'))
+            except BrokenPipeError:
+                pass  # The child diagnostics below explain an early exit.
         for line in child.stdout:
             line=line.rstrip()
             if line.startswith('Error: '):last_error=line[7:]

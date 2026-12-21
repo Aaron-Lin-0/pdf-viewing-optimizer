@@ -3,8 +3,10 @@
 No drawing interpretation, rounding, annotation conversion or renderer is used.
 Only storage layout, update IDs and lossless Flate encoding may differ.
 """
+from collections import defaultdict
 from contextlib import ExitStack, contextmanager
 from decimal import Decimal
+import gc
 import base64
 import hashlib
 import logging
@@ -31,6 +33,22 @@ MAX_STREAM_BYTES = 256 * 1024**2
 MAX_DECODED_BYTES = 1024**3
 MAX_TRANSPORT_BYTES = 64 * 1024**2
 _parser_lock = threading.RLock()
+
+
+@contextmanager
+def building_object_cache():
+    """Defer cyclic GC while the strict reader holds every newly cached object."""
+    # These scans run under strict_parsing's lock. They construct a live graph,
+    # so walking the graph repeatedly cannot reclaim it. Reference counting
+    # still disposes of temporary values and rejected partial dictionaries.
+    enabled = gc.isenabled()
+    if enabled:
+        gc.disable()
+    try:
+        yield
+    finally:
+        if enabled:
+            gc.enable()
 
 
 class UnsupportedPDF(ValueError):
@@ -107,11 +125,17 @@ def _check_file(path):
             raise UnsupportedPDF('Unaccounted data after the final PDF marker.')
 
 
-def strict_reader(path):
+def strict_reader(path, *, _preload=None):
     _check_file(path)
     try:reader = _StrictReader(path, strict=True)
     except PdfReadError as exc:raise UnsupportedPDF('Strict PDF parsing failed: '+str(exc)) from exc
     for key,value in getattr(reader,'quick_trailer',{}).items():reader.trailer.setdefault(key,value)
+    if _preload is not None:
+        try:
+            _preload(reader)
+        except BaseException:
+            reader.close()
+            raise
     validate_input(reader)
     if '/Prev' in reader.trailer:
         raise UnsupportedPDF(INCREMENTAL_WARNING)
@@ -154,6 +178,8 @@ def _stream_digest(data, flate, check, counter):
         if decoder:
             while block:
                 consume(decoder.decompress(block, 65536))
+                if decoder.unused_data:
+                    raise UnsupportedPDF('Incomplete or trailing Flate stream data.')
                 block = decoder.unconsumed_tail
         else:
             consume(block)
@@ -199,6 +225,8 @@ def _transport_digest(stream, check, counter):
                 while block:
                     decoded.extend(account(decoder.decompress(block,65536)))
                     if len(decoded)>MAX_TRANSPORT_BYTES:raise UnsupportedPDF('Quick verification stream limit exceeded.')
+                    if decoder.unused_data:
+                        raise UnsupportedPDF('Incomplete or trailing Flate stream data.')
                     block=decoder.unconsumed_tail
             if not decoder.eof or decoder.unused_data:raise UnsupportedPDF('Incomplete or trailing Flate stream data.')
             data=decoded
@@ -244,7 +272,8 @@ def _raw_items(value):
 
 
 def verify_lossless(source, candidate, check=lambda: None, *, _source_reader=None, _retain_source_transport=False,
-                    _inspect_verified_candidate=None, _retain_verified_candidate=None):
+                    _inspect_verified_candidate=None, _retain_verified_candidate=None, _same_index=False,
+                    _candidate_reader=None):
     """Compare every reachable logical object, preserving reference identity.
 
     Unreachable objects must be preserved with a complete identity mapping too.
@@ -252,7 +281,13 @@ def verify_lossless(source, candidate, check=lambda: None, *, _source_reader=Non
     Stream decoding is bounded and restricted to the Flate transport layer.
     """
     with strict_parsing(), (_source_reader or strict_reader)(source) as before, ExitStack() as candidate_scope:
-        after = candidate_scope.enter_context(strict_reader(candidate))
+        after = candidate_scope.enter_context((_candidate_reader or strict_reader)(candidate))
+        if _same_index:
+            # A flat classic snapshot keeps every active object at its original
+            # offset. Only use direct pairing after independently reading this index.
+            if (before.xref_objStm or after.xref_objStm or before.xref.get(0) != after.xref.get(0)
+                    or any(g and rows for reader in (before, after) for g, rows in reader.xref.items())):
+                raise PreservationMismatch('Snapshot object offsets changed.')
         headers=[]
         for reader in (before,after):
             match=re.fullmatch(r'%PDF-(\d)\.(\d)',reader.pdf_header)
@@ -271,13 +306,41 @@ def verify_lossless(source, candidate, check=lambda: None, *, _source_reader=Non
             return digests[key]
         def mismatch(path, reason):
             raise PreservationMismatch(f'Lossless verification failed at {path}: {reason}.')
-        def push(a, b, path, depth):
+        def push(a, b, path, depth, suffix=None):
+            nonlocal nodes
             if depth > MAX_DEPTH:
                 raise UnsupportedPDF('Quick verification depth limit exceeded.')
             if len(stack)>=MAX_OBJECTS:
                 raise UnsupportedPDF('Quick verification pending-value limit exceeded.')
+            # An exact direct scalar has no child references. Compare it
+            # before constructing a path or queuing work for the graph walk.
+            # Unequal or mixed types keep the normal diagnostics and rules.
+            if _same_index:
+                nodes += 1
+                if nodes > MAX_OBJECTS * 20:
+                    raise UnsupportedPDF('Quick verification value limit exceeded.')
+                if nodes % 1024 == 0: check()
+                kind = type(a)
+                if kind is type(b):
+                    if kind is NumberObject or kind is NameObject:
+                        if a == b: return
+                    elif kind is _ExactFloat:
+                        if a.exact_decimal == b.exact_decimal: return
+                    elif kind is TextStringObject:
+                        if a.original_bytes == b.original_bytes: return
+                    elif kind is BooleanObject:
+                        if a.value == b.value: return
+            if suffix is not None:
+                path = f'{path}[{suffix}]' if type(suffix) is int else path + suffix
             stack.append((a, b, path, depth))
         def compare_dict(a, b, path, depth, excluded=()):
+            if _same_index and a.keys() == b.keys():
+                # Identical key sets need no temporary dictionaries. Preserve
+                # traversal order and compare the raw, unresolved references.
+                for key in sorted(a, reverse=True):
+                    if key not in excluded:
+                        push(dict.__getitem__(a, key), dict.__getitem__(b, key), path, depth + 1, key)
+                return
             aa = {k: v for k, v in _raw_items(a).items() if k not in excluded}
             bb = {k: v for k, v in _raw_items(b).items() if k not in excluded}
             if aa.keys() != bb.keys():
@@ -295,25 +358,32 @@ def verify_lossless(source, candidate, check=lambda: None, *, _source_reader=Non
             if '/ID' not in after.trailer:
                 mismatch('/ID', 'document identity removed')
             push(before.trailer['/ID'][0], after.trailer['/ID'][0], '/ID[0]', 0)
+            if _same_index:
+                push(before.trailer['/ID'][1], after.trailer['/ID'][1], '/ID[1]', 0)
         compare_dict(before.trailer, after.trailer, 'trailer', 0,
                      {'/Size', '/Prev', '/XRefStm', '/ID'})
         def walk():
             nonlocal nodes,streams
             while stack:
-                a, b, path, depth = stack.pop(); nodes += 1
-                if nodes > MAX_OBJECTS * 20:
-                    raise UnsupportedPDF('Quick verification value limit exceeded.')
-                if nodes % 1024 == 0: check()
+                a, b, path, depth = stack.pop()
+                if not _same_index:
+                    nodes += 1
+                    if nodes > MAX_OBJECTS * 20:
+                        raise UnsupportedPDF('Quick verification value limit exceeded.')
+                    if nodes % 1024 == 0: check()
                 if isinstance(a, IndirectObject) or isinstance(b, IndirectObject):
                     if not isinstance(a, IndirectObject) or not isinstance(b, IndirectObject):
                         mismatch(path, 'direct/indirect identity changed')
                     ak = (a.idnum, a.generation); bk = (b.idnum, b.generation)
+                    if _same_index and ak != bk:
+                        mismatch(path, 'snapshot reference changed')
                     if ak in forward:
                         if forward[ak] != bk: mismatch(path, 'shared object split')
                         continue
                     if bk in reverse: mismatch(path, 'distinct objects merged')
                     forward[ak] = bk; reverse[bk] = ak
-                    journal.append(ak)
+                    if not _same_index:
+                        journal.append(ak)
                     if len(forward) > MAX_OBJECTS: raise UnsupportedPDF('Quick verification object limit exceeded.')
                     a = a.get_object(); b = b.get_object()
                     if a is None or b is None: raise UnsupportedPDF('Unresolved object reference.')
@@ -352,7 +422,7 @@ def verify_lossless(source, candidate, check=lambda: None, *, _source_reader=Non
                 elif isinstance(a, ArrayObject) and isinstance(b, ArrayObject):
                     if len(a) != len(b): mismatch(path, 'array length changed')
                     for index in range(len(a) - 1, -1, -1):
-                        push(list.__getitem__(a, index), list.__getitem__(b, index), f'{path}[{index}]', depth + 1)
+                        push(list.__getitem__(a, index), list.__getitem__(b, index), path, depth + 1, index)
                 elif isinstance(a, (NumberObject, FloatObject)) and isinstance(b, (NumberObject, FloatObject)):
                     if (isinstance(a,FloatObject) and not isinstance(a,_ExactFloat) or
                         isinstance(b,FloatObject) and not isinstance(b,_ExactFloat)):
@@ -392,7 +462,9 @@ def verify_lossless(source, candidate, check=lambda: None, *, _source_reader=Non
         original_orphans=len(unused[0])
         if len(unused[0])!=len(unused[1]):
             raise UnsupportedPDF('Unreferenced object inventory changed; quick preservation is unresolved.')
-        known=(set(forward),dict(reverse))
+        if _same_index and unused[0] != unused[1]:
+            raise PreservationMismatch('Snapshot unreferenced object identities changed.')
+        known = None if _same_index else (set(forward), dict(reverse))
         def local(value,side,depth=0,decode=False):
             if depth>MAX_DEPTH:raise UnsupportedPDF('Quick orphan comparison depth exceeded.')
             if isinstance(value,IndirectObject):
@@ -419,27 +491,49 @@ def verify_lossless(source, candidate, check=lambda: None, *, _source_reader=Non
             if isinstance(value,NullObject):return ('null',)
             if isinstance(value,NameObject):return ('name',str(value))
             raise UnsupportedPDF('Unsupported orphan value.')
-        buckets={};normalized=None
-        for key in sorted(unused[1]):
-            check();obj=after.get_object(IndirectObject(*key,after))
-            fingerprint=hashlib.sha256(repr(local(obj,1)).encode()).digest()
-            buckets.setdefault(fingerprint,[]).append(key)
+        def remaining_matches(bucket):
+            # Large snapshots often contain thousands of identical orphan
+            # objects. Keep the original sorted trial order and 64-attempt
+            # bound, discarding only permanently matched prefix entries.
+            while bucket and bucket[-1] in reverse:
+                bucket.pop()
+            options = []
+            for candidate_key in reversed(bucket):
+                if candidate_key not in reverse:
+                    options.append(candidate_key)
+                    if len(options) == 64:
+                        break
+            return options
+
+        buckets=defaultdict(list);normalized=None
+        if not _same_index:
+            for key in sorted(unused[1], reverse=True):
+                check();obj=after.get_object(IndirectObject(*key,after))
+                fingerprint=hashlib.sha256(repr(local(obj,1)).encode()).digest()
+                buckets[fingerprint].append(key)
         for key in sorted(unused[0]):
             if key in forward:continue
+            if _same_index:
+                # The binding supplies the only possible partner. Still compare
+                # every value, stream and reference in this orphan graph.
+                check()
+                push(IndirectObject(*key, before), IndirectObject(*key, after), 'unreferenced', 0)
+                walk()
+                continue
             check();obj=before.get_object(IndirectObject(*key,before))
             fingerprint=hashlib.sha256(repr(local(obj,0)).encode()).digest()
-            options=[item for item in buckets.get(fingerprint,[]) if item not in reverse]
+            options=remaining_matches(buckets.get(fingerprint, ()))
             if not options:
                 if normalized is None:
-                    normalized={}
-                    for extra in sorted(unused[1]-reverse.keys()):
+                    normalized=defaultdict(list)
+                    for extra in sorted(unused[1]-reverse.keys(), reverse=True):
                         check();value=after.get_object(IndirectObject(*extra,after))
                         token=hashlib.sha256(repr(local(value,1,decode=True)).encode()).digest()
-                        normalized.setdefault(token,[]).append(extra)
+                        normalized[token].append(extra)
                 token=hashlib.sha256(repr(local(obj,0,decode=True)).encode()).digest()
-                options=[item for item in normalized.get(token,[]) if item not in reverse]
+                options=remaining_matches(normalized.get(token, ()))
             matched=False
-            for match in options[:64]:
+            for match in options:
                 mark=len(journal)
                 try:
                     push(IndirectObject(*key,before),IndirectObject(*match,after),'unreferenced',0)

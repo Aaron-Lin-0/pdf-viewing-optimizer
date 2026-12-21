@@ -34,6 +34,20 @@ deliberately deleted-dot counterpart that must differ.
 Human small-mark review and matched-scale viewing measurements remain separate
 local evidence; image checks cannot certify handwritten mathematical meaning.
 
+`test_bitmap_render.py` compares native row conversion with Pillow on padded
+gray and color data, checks process limits and exercises rejection and cleanup
+in parallel jobs. Set `PDF_RUST_NAV_LIBRARY` to the library built with
+`flpdf-pack` to include the native tests. The generated nine-page control
+compares decoded pixels, page order, placement, metadata, text flattening
+and handwriting between a verified serial copy and a parallel Rust-assisted
+copy.
+
+For the optional research-only GPU conversion check, set `PDF_TEST_CUDA=1`
+and run unittest discovery on `test_cuda_pixels.py` using Windows, an NVIDIA
+driver and a CUDA toolkit with NVRTC in `CUDA_PATH/bin/x64`. The test checks
+padded rows, one changed color sample, subsequent grayscale output, launch
+bounds and cleanup. The app does not import CUDA or require an NVIDIA GPU.
+
 ## Bitmap study copy release acceptance
 
 Complete the hardening checks in the [current work queue](roadmap.md#current-work-queue)

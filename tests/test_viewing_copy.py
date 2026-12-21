@@ -248,7 +248,7 @@ class ViewingTests(unittest.TestCase):
         for workers in (1,2):
             with self.subTest(workers=workers),patch('viewing_copy.subprocess.Popen',side_effect=lambda *a,**k:Child()),\
                  patch('viewing_copy.verify_pdfjs_page',side_effect=lambda s,c,p,*a:{'page':p,'ok':True}) as isolated:
-                rows=verify_pdfjs('source.pdf','candidate.pdf',3,True,node='node',workers=workers)
+                rows=verify_pdfjs('source.pdf','candidate.pdf',3,True,node='node',workers=workers,_page_cache=True)
                 self.assertEqual([row['page'] for row in rows],[1,2,3])
                 self.assertEqual([call.args for call in isolated.call_args_list],
                                  [('source.pdf','candidate.pdf',p,True,None,'node') for p in (1,2,3)])
@@ -291,6 +291,76 @@ class ViewingTests(unittest.TestCase):
             self.assertEqual(verify_pdfjs(source, source, 5, workers=1, _batched_gc=True), reference)
             with self.assertRaisesRegex(AppearanceMismatch, 'page 5'):
                 verify_pdfjs(source, changed, 5, workers=1, _batched_gc=True)
+
+    def test_pdfjs_page_cache_preserves_shared_resources_and_rejects_widget_change(self):
+        from reportlab.lib.utils import ImageReader
+        from reportlab.pdfgen.canvas import Canvas
+        from verification_worker import AppearanceMismatch
+
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
+            source, changed = (Path(folder)/name for name in ('original.pdf', 'changed.pdf'))
+            image = ImageReader(Image.new('RGB', (16, 16), (50, 100, 150)))
+            for path in (source, changed):
+                canvas = Canvas(str(path), pagesize=(240, 160))
+                for page in range(1, 7):
+                    canvas.setFont('Helvetica', 12)
+                    canvas.drawString(20, 130, f'Shared font on page {page}')
+                    canvas.drawImage(image, 20, 65, 40, 40)
+                    canvas.textAnnotation('Visible note', Rect=(150, 65, 175, 90), F=4)
+                    value = 'changed' if path == changed and page == 5 else 'original'
+                    canvas.acroForm.textfield(name=f'field-{page}', value=value, x=20, y=20, width=100, height=20)
+                    canvas.showPage()
+                canvas.save()
+
+            reference = verify_pdfjs(source, source, 6, workers=1, _batched_gc=True)
+            self.assertTrue(all(row['exact'] for row in reference))
+            self.assertEqual(verify_pdfjs(source, source, 6, workers=1, _batched_gc=True, _page_cache=True), reference)
+            mismatch = verify_pdfjs(source, changed, 6, workers=1, collect_mismatches=True)
+            self.assertEqual([row['page'] for row in mismatch if not row['ok']], [5])
+            self.assertEqual(verify_pdfjs(source, changed, 6, workers=1, collect_mismatches=True, _page_cache=True), mismatch)
+            with self.assertRaisesRegex(AppearanceMismatch, 'page 5'):
+                verify_pdfjs(source, changed, 6, workers=1, _page_cache=True)
+
+            preload = source.with_suffix('.mjs')
+            preload.write_text('const usage = process.memoryUsage;\n'
+                               'process.memoryUsage = Object.assign(() => ({...usage(), rss: Number.MAX_SAFE_INTEGER}), usage);\n',
+                               encoding='utf-8')
+            log = io.StringIO()
+            with patch.dict('os.environ', {'NODE_OPTIONS':f'--import={preload.as_uri()}'}), \
+                 contextlib.redirect_stdout(log):
+                self.assertEqual(verify_pdfjs(source, source, 6, workers=1, _page_cache=True), reference)
+            self.assertEqual(log.getvalue().count('page cache disabled after memory pressure'), 1)
+            self.assertIn('memory pressure on page 1.', log.getvalue())
+
+    def test_direct_pdfjs_cache_option_is_bound_to_acceptance_context(self):
+        from quick_lossless import PDFJS_PAGE_CACHE_POLICY, acceptance_context, verify_pdfjs_chunked
+
+        identity = qpdf_identity()
+        with patch.dict('os.environ', {'PDF_PDFJS_PAGE_CACHE':'0'}):
+            default = acceptance_context(identity, 'adaptive')
+        with patch.dict('os.environ', {'PDF_PDFJS_PAGE_CACHE':'1'}):
+            opt_in = acceptance_context(identity, 'adaptive')
+            self.assertNotIn('pdfjs_verifier_cache', acceptance_context(identity, 'qpdf'))
+        self.assertNotIn('pdfjs_verifier_cache', default)
+        self.assertEqual(opt_in, default | {'pdfjs_verifier_cache':PDFJS_PAGE_CACHE_POLICY})
+        with patch('viewing_copy.verify_pdfjs', return_value=[]) as verify:
+            verify_pdfjs_chunked('source.pdf', 'candidate.pdf', 5, threshold=4, chunk_size=3, _page_cache=True)
+        self.assertEqual([call.args[2] for call in verify.call_args_list], [[1, 2, 3], [4, 5]])
+        self.assertTrue(all(call.kwargs.get('_page_cache') for call in verify.call_args_list))
+
+    def test_pdfjs_cached_worker_timeout_terminates_without_isolated_retry(self):
+        import subprocess
+
+        child = Mock()
+        child.communicate.side_effect = subprocess.TimeoutExpired('node', 300)
+        child.poll.return_value = 1
+        with patch('viewing_copy.subprocess.Popen', return_value=child) as worker, \
+             patch('viewing_copy.verify_pdfjs_page') as isolated:
+            with self.assertRaisesRegex(ValueError, 'worker timed out'):
+                verify_pdfjs('source.pdf', 'candidate.pdf', 1, workers=1, node='node', _page_cache=True)
+        self.assertIn('page-cache', worker.call_args.args[0])
+        child.terminate.assert_called_once()
+        isolated.assert_not_called()
 
     def test_budget_timeout_is_distinct_from_tool_timeout(self):
         timeout=__import__('subprocess').TimeoutExpired(['tool'],1)

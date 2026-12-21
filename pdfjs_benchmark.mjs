@@ -49,9 +49,12 @@ if(mode==='preflight'){
 else if(mode==='compare-worker'){
   const candidate=pageNumber,workerWidth=Number(widthArg),allow=png==='edges';
   if(!Number.isInteger(workerWidth)||workerWidth<1)throw new Error('Invalid verification width.');
-  const batchedGc=process.argv.slice(6).includes('batched-gc');
-  const heapThreshold=batchedGc?getHeapStatistics().heap_size_limit/2:0;
+  const flags=process.argv.slice(6);
+  const batchedGc=flags.includes('batched-gc');
+  let pageCache=flags.includes('page-cache');
+  const heapThreshold=batchedGc||pageCache?getHeapStatistics().heap_size_limit/2:0;
   let pagesSinceGc=0;
+  let pagesSinceCleanup=0;
   const tasks=[file,candidate].map(name=>{
     const bytes=fs.readFileSync(name);
     // PDF.js can take ownership of a full Uint8Array backing buffer.
@@ -60,21 +63,36 @@ else if(mode==='compare-worker'){
     return pdfjs.getDocument({...documentOptions,data});
   });
   const [sourceDocument,candidateDocument]=await Promise.all(tasks.map(task=>task.promise));
+  // RSS includes native canvas and image memory that V8 heap statistics miss.
+  const cacheRssLimit=pageCache?process.memoryUsage.rss()+256*1024**2:0;
   async function snapshot(document,page){
     const p=await document.getPage(page),initial=p.getViewport({scale:1}),v=p.getViewport({scale:workerWidth/initial.width});
     const canvas=createCanvas(Math.ceil(v.width),Math.ceil(v.height));
     await p.render({canvasContext:canvas.getContext('2d'),viewport:v,annotationMode:pdfjs.AnnotationMode.ENABLE}).promise;
-    return {width:canvas.width,height:canvas.height,data:canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data};
+    const pixels=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
+    if(pageCache&&!p.cleanup())throw new Error(`PDF.js page ${page} cleanup did not finish.`);
+    return {width:canvas.width,height:canvas.height,data:pixels};
   }
   process.stdin.setEncoding('utf8');let pending='';
   for await(const chunk of process.stdin){pending+=chunk;let split;
     while((split=pending.indexOf('\n'))>=0){const line=pending.slice(0,split).trim();pending=pending.slice(split+1);if(!line)continue;
       const page=Number(line);
+      let compareFailed=false;
       try{const a=await snapshot(sourceDocument,page);const b=await snapshot(candidateDocument,page);console.log(JSON.stringify(compareSnapshots(a,b,page,allow)));}
-      catch(error){console.log(JSON.stringify({page,error:String(error?.message||error)}));}
-      await Promise.all([sourceDocument.cleanup(),candidateDocument.cleanup()]);
+      catch(error){compareFailed=true;console.log(JSON.stringify({page,error:String(error?.message||error)}));}
+      const memory=pageCache?process.memoryUsage():null;
+      const cachePressure=memory!==null&&(memory.rss>=cacheRssLimit||memory.heapUsed>=heapThreshold);
+      if(cachePressure){
+        pageCache=false;
+        console.error(`PDF.js page cache disabled after memory pressure on page ${page}.`);
+      }
+      pagesSinceCleanup++;
+      if(!pageCache||pagesSinceCleanup>=4||compareFailed){
+        await Promise.all([sourceDocument.cleanup(),candidateDocument.cleanup()]);
+        pagesSinceCleanup=0;
+      }
       pagesSinceGc++;
-      if(!batchedGc||pagesSinceGc>=4||process.memoryUsage().heapUsed>=heapThreshold){
+      if(!batchedGc||pagesSinceGc>=4||cachePressure||process.memoryUsage().heapUsed>=heapThreshold){
         globalThis.gc?.();pagesSinceGc=0;
       }
     }

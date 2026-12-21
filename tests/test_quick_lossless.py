@@ -86,6 +86,22 @@ class QuickLosslessTests(unittest.TestCase):
         self.assertEqual(evidence['visual_checks'],'not run')
         self.assertLess(self.output.stat().st_size,self.source.stat().st_size)
 
+    def test_duplicate_orphan_buckets_preserve_every_value(self):
+        def generate(path, last):
+            with PdfWriter() as writer:
+                writer.add_blank_page(72, 96)
+                for _ in range(160):
+                    writer._add_object(TextStringObject('same value'))
+                writer._add_object(TextStringObject(last))
+                writer.write(path)
+
+        generate(self.source, 'same value')
+        generate(self.output, 'same value')
+        self.assertEqual(verify_lossless(self.source, self.output)['unreferenced_objects_preserved'], 161)
+        generate(self.output, 'different value')
+        with self.assertRaisesRegex(UnsupportedPDF, 'Unreferenced object matching'):
+            verify_lossless(self.source, self.output)
+
     def test_png_predictor_modes_preserve_exact_image_bytes(self):
         rows=[bytes([3,17,101,250]),bytes([5,20,99,240]),bytes([9,25,100,230]),
               bytes([1,2,3,4]),bytes([210,30,160,80])]

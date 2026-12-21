@@ -56,10 +56,19 @@ def is_signature_object(obj):
 
 
 def _current_objects(reader):
-    refs={(n,g) for g,rows in reader.xref.items() for n,offset in rows.items()
-          if n and offset>0 and not reader.xref_free_entry.get(g,{}).get(n,False)}
-    refs.update((n,0) for n in reader.xref_objStm)
-    if len(refs)>MAX_INPUT_OBJECTS:
+    if not reader.xref_objStm and not any(g and rows for g, rows in reader.xref.items()):
+        # In a single generation the index already has unique object numbers.
+        # Snapshot the IDs before resolving objects, without a second hash table.
+        free = reader.xref_free_entry.get(0, {})
+        numbers = [n for n, offset in reader.xref.get(0, {}).items() if n and offset > 0 and not free.get(n, False)]
+        count = len(numbers)
+        refs = ((n, 0) for n in numbers)
+    else:
+        refs={(n,g) for g,rows in reader.xref.items() for n,offset in rows.items()
+              if n and offset>0 and not reader.xref_free_entry.get(g,{}).get(n,False)}
+        refs.update((n,0) for n in reader.xref_objStm)
+        count = len(refs)
+    if count>MAX_INPUT_OBJECTS:
         raise ValueError('PDF object inventory limit exceeded; signature safety cannot be established.')
     for n,g in refs:
         try:obj=reader.get_object(IndirectObject(n,g,reader))

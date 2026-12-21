@@ -56,8 +56,31 @@ separate research runner.
    supported BOOX handwriting and standard Ink. Keep the generated appearance,
    missing-layer, interactive-annotation refusal and additional paper-size cases
    in qualification. The [BOOX Bitmap screen](#boox-bitmap-qualification) verifies
-   A5 at 300 DPI on the dense holdout. Time strict parsing, qpdf validation and
-   drawing inventory individually before changing the renderer or compression.
+   A5 at 300 DPI on the dense holdout. The [paired Bitmap runs](#bitmap-drawing-and-snapshot-checks)
+   identified snapshot preparation as the next bottleneck. The [flat classic
+   snapshot](#flat-classic-bitmap-snapshots) and [Bitmap input
+   checks](#bitmap-input-checks) reduced total time on that workload.
+   The [Rust snapshot reader](#rust-bitmap-snapshot-reader) cut snapshot time
+   roughly in half on the same workload. Confirm the gains and peak memory on
+   an independent notebook before broadening the supported index layouts.
+   [Parallel Bitmap rendering](#parallel-bitmap-rendering) reduced export
+   time in three pairs on that notebook. [Reader memory and worker selection](#reader-memory-and-worker-selection)
+   improved two additional pairs under memory pressure. [Native Bitmap input checks](#native-bitmap-input-checks)
+   reduced source and snapshot time in three further pairs. [Rust index checks](#rust-index-checks)
+   cut snapshot preparation time another 10.5% in the paired experiment.
+   [Reader allocation costs](#reader-allocation-costs) now overlap the
+   longer qpdf checks. [Snapshot scheduling](#snapshot-scheduling)
+   reduced the remaining wait by starting syntax checks earlier and
+   hashing independent files concurrently.
+   [Completion scheduling and review reuse](#completion-scheduling-and-review-reuse)
+   improved rendering and verified drawing checks. The next comparisons
+   should include mixed-density color pages and a second independent
+   notebook. Keep the three-page default for small parallel canvases.
+   Repeat on an independent export
+   with color and visible ink. Record power and available memory alongside
+   actual worker counts. Keep the snapshot proof and compare saved pixels.
+   Screen Hayro on a narrow set of BOOX pages with verified appearance streams.
+   Qualify physical sizing and unsupported ink fallback before a Bitmap trial.
    Verify visible checking progress in the
    Windows release. Include the opt-in
    text rasterization path and preservation of whole-page bookmark hierarchies in
@@ -127,7 +150,8 @@ separate research runner.
    still needs independent all-page tablet fidelity checks. [P19](#p19-exact-boox-pdf-compaction)
    advances only on its own exact preservation and added storage savings gates.
    [P17](#p17-notes-to-latex-study-copy-research) remains separate transcription
-   research.
+   research. The [PDF-to-LaTeX branch plan](pdf-to-latex-plan.md) specifies
+   the first local pilot and its review gates.
 
 Record detailed evidence, source identities and run progress under ignored
 `audit-output/`. Check completed records, artifact hashes and applicable
@@ -425,6 +449,14 @@ collection every four pages or sooner when V8 heap usage reaches half its limit.
 The opt-in result measures verification. The same-runtime end-to-end Direct
 promotion gate remains open.
 
+`PDF_PDFJS_PAGE_CACHE=1` is a separate Direct experiment. It clears each
+finished page's resources and clears shared resources every four page pairs.
+If the worker grows by 256 MiB above its post-load resident memory or reaches
+half the V8 heap limit, it switches to per-page document cleanup. Generated
+compatibility and interactive fixtures reproduced the default comparison rows,
+and a changed form remained a rejection after the cleanup boundary. Paired
+real-document timing, memory and retry costs remain open.
+
 #### Gradual Rust migration
 
 The project chat *Rust Porting Comparison* recommends keeping the Python
@@ -646,6 +678,16 @@ value parity, signature and warning policy, and end-to-end Direct performance
 open. Target read-only graph inventory and verification before replacing any
 production writer.
 
+The strict native probe declined the authorized dense BOOX export on an
+unresolved layer reference covered by the existing verified snapshot policy.
+On the verified snapshot, the full-value report hit its output budget. A
+compact per-object digest probe matched all 148,172 active bindings against
+qpdf and pypdf, all typed local values against pypdf, and the selected logical
+trailer entries. Both source forms passed Bitmap review with 49,009 ink
+annotations. Start a native inventory trial after existing source preparation.
+An integration needs bounded decoding, an independent holdout and a measured
+reduction in the work done by Python.
+
 In the separate packing screen, flpdf retained exact decimal values and packed
 the ink fixture in 188 ms median versus 321 ms for the pinned qpdf, with an
 output about 1.3% larger. With ordinary stream compression enabled, the library
@@ -658,6 +700,11 @@ as the qpdf control. Keep the pinned writer for production and retain the
 independent preservation checks in future trials.
 
 ##### Optional flpdf packing
+
+The Rust Bitmap build also scans simple path programs for drawing resources.
+The worker report records the number of streams handled by Rust and by the
+Python parser. A classic incremental input can reuse the verified snapshot
+reader in the same job. Reports identify this with `snapshot_reader_reused`.
 
 The `flpdf-pack` feature builds `pdf-rust-packer.exe` and enables it in the
 Rust optimizer launchers for adaptive Direct and Bitmap. It also enables
@@ -704,6 +751,269 @@ benefit on the generated vector-heavy input. They leave a reproducible
 compressor-specific viewer speedup open. Both versions use the same format and
 viewing engine.
 
+##### Bitmap drawing and snapshot checks
+
+Three alternating pairs on a 71-page non-editable BOOX export measured the
+current and updated Bitmap paths at A5 and 300 DPI. Both used Flatten text
+and Skip verification. Median time from Review through the PDF and reports
+fell from 973.19 to 449.57 seconds. Median drawing checks fell from 454.90
+to 9.09 seconds and median snapshot processing from 319.26 to 237.87 seconds.
+Peak sampled process-tree memory was about 3.18 GiB for each build.
+
+Every updated run used the checked snapshot reader, scanned 41,533 drawing
+streams in Rust and delegated 36 to Python. Outside the timed jobs, the six
+saved PDFs passed qpdf syntax checks and matched across builds on decoded
+images, page placement and retained navigation. This compares implementations
+of the same study-copy settings. Search text was flattened. Viewing speed and
+human reading quality need their own measurements.
+
+Both sides of the first pair ran much faster than in the last two pairs.
+Power settings were unrecorded. The updated path took less time in all three
+pairs. The last two pairs saved 53.8% and 54.3%. Use a fixed charger and
+power profile for future comparisons. A separate, previously untuned notebook
+is needed for a broader performance claim.
+
+##### Flat classic Bitmap snapshots
+
+The old snapshot profile spent about 26.5 seconds in qpdf checks and rewriting,
+20.5 seconds opening the strict candidate reader and 12.7 seconds comparing
+the graph after opening. An eligible Bitmap job now writes a consolidated
+classic index over the original object area and overlaps the external qpdf
+checks with strict graph comparison. Direct and inputs requiring layer repair
+keep the established rewrite.
+
+On the same non-editable 71-page BOOX export, three fresh alternating pairs
+compared the previous Rust drawing build and the updated snapshot path at
+A5 and 300 DPI with Flatten text and Skip verification enabled. The median
+snapshot stage fell from 63.19 to 34.76 seconds. Review through results fell
+from 121.33 to 92.70 seconds, a 23.6% reduction. Median peak sampled process-tree
+memory rose from 3.18 to 3.61 GiB. Windows reported AC and High performance
+at each job boundary. This comparison uses its own baseline because the earlier
+power conditions differed or were unrecorded.
+
+Each snapshot proof covered 135,996 logical objects, including 82,996
+unreferenced objects. After the timed jobs the six saved files passed qpdf
+checks, matched the reference page images and placement, and agreed on
+retained navigation. The result measures creation time on this one export.
+
+##### Bitmap input checks
+
+The previous and updated builds used the same Rust library and flat snapshot
+path on the 71-page non-editable BOOX export. Three alternating pairs at A5,
+300 DPI with Flatten text and Skip verification gave the following medians.
+Each worker started fresh. Windows reported AC and High performance at each
+job boundary. File caches could be warm.
+
+| Measurement | Previous | Updated |
+| --- | ---: | ---: |
+| Source input checks | 45.46 s | 27.97 s |
+| Current-revision snapshot | 61.12 s | 60.66 s |
+| Drawing checks | 4.58 s | 4.61 s |
+| Rasterization and encoding | 54.76 s | 56.14 s |
+| Review through publication | 169.12 s | 151.83 s |
+| Sampled peak process-tree memory | 3.59 GiB | 3.59 GiB |
+
+The new reader preloaded 129,979 of 135,996 objects. Input time fell 38.5%
+and total time fell 10.2%. All three pairs favored the new reader. The first
+pair also showed a large change in snapshot time. The last two pairs saved
+14.21 and 17.29 seconds overall. Compare builds within this run because the
+absolute times differed substantially from the prior snapshot experiment.
+
+The graph checks still covered 82,996 unreferenced objects. All six saved
+files were byte-identical and passed the separate syntax, decoded image,
+placement and navigation comparisons. This measures export speed on one
+document. Viewer performance and reading quality remain separate questions.
+
+##### Rust Bitmap snapshot reader
+
+On the same non-editable 71-page export, the independent Rust parser handled
+129,979 of 135,996 snapshot objects. The standard strict reader handled 6,017.
+The graph comparison still visited the unreferenced objects and checked exact
+decimal values. Reading the candidate index before the graph walk avoided
+competition between the Python subprocess pipe reader and the graph walk.
+Two concurrent qpdf syntax checks ran on this machine.
+
+Three alternating pairs compared the previous input-check build with this
+combination of changes. Each job used a fresh worker, A5 at 300 DPI, Flatten
+text and Skip verification. Windows reported AC and High performance at the
+job boundaries. File caches could be warm.
+
+| Pair | Snapshot before | Snapshot after | Full job before | Full job after |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 32.49 s | 16.75 s | 81.38 s | 66.00 s |
+| 2 | 60.83 s | 30.11 s | 150.26 s | 104.08 s |
+| 3 | 60.80 s | 30.70 s | 150.48 s | 121.35 s |
+
+The median reduction within pairs was **49.5% for the snapshot** and **19.4%
+for the full job**. Comparing the two groups' median job times gives 30.7%.
+That comparison includes a large change in machine speed during pair 2, when
+the unchanged input checks took 12.53 s and 27.94 s. Median sampled peak
+process-tree memory increased from 3.60 to 4.14 GiB.
+
+The updated build's median independent read took 18.68 s and the graph
+comparison took 6.96 s. Both qpdf checks overlapped this work. The median
+wall time for the combined checks was 26.35 s. All six snapshots shared one
+hash. The six exported PDFs were byte-identical to the previous reference
+and passed the separate syntax, all-page pixel, placement and navigation
+checks. These results cover creation time on one document.
+
+##### Parallel Bitmap rendering
+
+On the 71-page BOOX export the original isolated pass spent 17.42 seconds
+drawing pages and 9.27 seconds opening and closing documents and pages.
+The updated path opens short groups of pages in isolated PDFium processes.
+Rust converts, hashes and compresses their pixels. Six processes took
+6.22–6.35 seconds in the isolated screen, compared with 6.58–6.70 seconds
+for eight. The default ceiling is six and adjusts downward for smaller jobs,
+CPU count and available memory.
+
+Three paired comparisons with the previous Rust snapshot build used A5 at
+300 DPI, Flatten text and Skip verification. Median within-pair wall time
+fell 73.5% for rasterization and 37.1% for review through publication.
+The updated jobs used six, six and five workers respectively. Median sampled
+peak process-tree memory was 4.12 GiB before and 4.13 GiB after.
+The first two pairs used USB-C power. Both jobs in the interrupted third
+pair were rerun together in a later session. All starts reported external
+power and Windows High performance. End readings were unavailable for the
+first four jobs. All six output files were byte-identical to the reference
+and passed separate syntax, decoded pixel, placement and navigation checks.
+This comparison measures creation time for one export.
+
+##### Reader memory and worker selection
+
+Bitmap reuses dictionary keys within a reader and defers cyclic collection
+while populating the two reader caches. After cloning, the app closes the
+readers before choosing the render pool and budgets less scratch memory for
+bounded small pages. On the same 71-page export, two alternating pairs timed
+the Bitmap optimizer call at A5 and 300 DPI with Flatten text and Skip
+verification. The existing Rust DLL was identical across builds.
+
+| Order | Previous | Updated | Previous workers | Updated workers |
+| --- | ---: | ---: | ---: | ---: |
+| Previous first | 45.51 s | 38.41 s | 3 | 6 |
+| Updated first | 52.04 s | 41.11 s | 3 | 6 |
+
+All four copies matched the earlier output hash. Peak working set in the
+parent fell by about 152 MiB. These measurements exclude child process
+memory and GUI review. The collector spent only 0.09 to 0.21 seconds less
+in each pair. The largest measured saving came from parallel page work.
+Repeat on machines already using six workers and on large original-size pages.
+
+##### Native Bitmap input checks
+
+The Bitmap source reader now sends bounded classic objects to the existing
+Rust scanner. The snapshot gets a fresh read with its own index and caches.
+Windows can move the checked temporary snapshot to its working path without
+copying the file again. Publication still checks both hashes.
+
+Three alternating pairs compared the previous memory-optimized build with
+this change on the 71-page non-editable BOOX export. Both used the same
+Rust DLL, six rendering workers, A5 at 300 DPI, Flatten text and Skip
+verification. Windows reported external power and High performance at every
+boundary. Median paired time fell 22.1% for input checks, 5.6% for snapshot
+preparation and 7.8% overall. Median full jobs took 39.83 and 36.72 seconds.
+Rasterization increased slightly from 6.60 to 6.70 seconds. Median sampled
+peak process-tree memory remained about 4.00 GiB. All six PDFs matched the
+prior reference byte for byte and passed separate syntax, all-page image,
+placement and navigation checks. These are creation times on one document.
+
+##### Rust index checks
+
+On a dense classic index, Rust now formats the snapshot rows and compares
+the ordered qpdf listing with every expected offset. The Python graph walk
+checks equal direct scalar values before allocating diagnostic paths.
+In three alternating pairs against the native input build, the median
+within-pair reduction was 10.5% for snapshot preparation and 3.7% for
+the full job. The snapshot index check fell from 0.43 to 0.20 seconds and
+graph comparison from 4.11 to 3.28 seconds at the median. The independent
+read still took 8.06 seconds and overlapped the two qpdf syntax checks.
+
+All six jobs used six rendering workers on external power with Windows High
+performance, A5 at 300 DPI, Flatten text and Skip verification. The 71-page
+outputs matched the prior reference byte for byte and passed separate
+syntax, image, placement and navigation comparisons. Median sampled peak
+process-tree memory remained 4.01 GiB. This measures one export workload.
+
+##### Reader allocation costs
+
+The next three alternating pairs used the same Rust library and six workers
+on the 71-page export at A5 and 300 DPI with Flatten text and Skip verification.
+Deferring cyclic collection until the readers close, constructing validated
+scalars directly and avoiding redundant inventory sets reduced input time
+from 8.41 to 5.80 seconds at the median. The independent snapshot read fell
+from 8.30 to 4.82 seconds. Both syntax checks now outlast the read plus
+graph comparison, so snapshot preparation fell from 14.22 to 12.43 seconds.
+Median total time fell from 34.64 to 29.89 seconds. Sampled peak process-tree
+memory rose from 4.00 to 4.05 GiB. All six PDFs matched the previous reference
+byte for byte. Windows reported external power and High performance at each
+boundary. These timings concern export speed on one document.
+
+##### Snapshot scheduling
+
+An initial three-pair experiment with earlier syntax checks reduced the
+snapshot stage but was inconclusive overall as the machine's pace changed.
+A second comparison also hashed independent files concurrently. Against the
+same original build, on the 71-page export at A5 and 300 DPI with Flatten text
+and Skip verification, median snapshot time fell from 12.11 to 10.75 seconds.
+Median review through publication fell from 30.25 to 28.65 seconds. The three
+within-pair reductions had medians of 11.6% and 5.3%, respectively. All six
+copies matched the prior reference byte for byte. Both builds used six
+render workers and about 4.05 GiB peak sampled process-tree memory. The
+qpdf checks still took roughly nine seconds each, with most of that work
+running in parallel with the graph proof.
+
+##### Completion scheduling and review reuse
+
+A shadow comparison with generated controls recovered five cases. The
+previous build rejected orphan fonts, unused simple page fonts, orphan
+membership dictionaries, empty field lists and direct whole-page opening
+destinations. The recovered cases yielded the same image as the control.
+Live text and orphan signature fields continued to block unconsented output.
+Missing handwriting appearances remain unsupported.
+
+With the same native library and six render processes, refilling on completion
+raised median observed worker occupancy from 87.5% to 94.4% on the prepared
+71-page input. The median paired render-time reduction was 8.3%. Median
+sampled peak memory in this isolated test increased by about 125 MiB.
+Three paired full jobs with output verification skipped reduced render time
+by 7.6% within pairs. End-to-end results were mixed, with a slower first input
+check and a 3.4% increase in group median time. Two separate verified pairs
+reduced full time from 57.39 to 54.33 seconds at the median. Reusing the
+inventory after proving the predicted snapshot reduced the repeated drawing
+stage from 2.65 to 0.20 seconds. All jobs matched the reference images,
+geometry and retained navigation.
+
+##### Indexed page sizes and next profiling targets
+
+The verified Bitmap review was loading each page to obtain its dimensions
+even with Flatten text enabled. On the 71-page A5/300 DPI export, indexed
+PDFium queries gave the same dimensions in 0.020 s versus 8.22 s in a
+separate loaded-page pass. Two paired, fully verified comparisons against
+the completion-scheduled build reduced review from 18.98 to 11.18 seconds
+and the whole job from 48.53 to 40.76 seconds at the median. Sampled peak
+process-tree memory was 4.48 GiB for both builds. All four copies passed
+the saved-file and independent reference comparisons. The fast size query
+is limited to explicit text flattening. Skip verification already bypasses
+full review and does not get this improvement.
+
+Next, profile duplicate parsing across Review and Start in a bounded
+single-session worker. Compare retaining the validated reader against its
+memory and cancellation costs. Separately evaluate earlier independent
+syntax work and bounded concurrent saved-image checks. Preserve source
+identity checks, qpdf syntax, ordered graph and saved-pixel proofs.
+
+##### GPU pixel experiment
+
+An optional CUDA prototype ran the pixel conversion and exact grayscale
+decision on an RTX 4070 Laptop GPU. On 71 pages, 100 blocks of 256 threads
+spent 0.10 s executing the kernels and 0.93 s uploading and downloading,
+including host copies. With CPU hashing and compression this took 3.19 s,
+compared with 2.54 s for the fused native CPU path. In two six-worker trials
+per route, the render pipeline averaged 6.63 s with CUDA and 5.99 s with
+Rust. Keep the CPU default. This experiment leaves PDFium drawing on the CPU.
+A future GPU renderer needs an independent pixel comparison and a design
+that keeps more of the process on the device.
+
 ##### BOOX Bitmap qualification
 
 The Rust-enabled Bitmap build rasterized 49,009 visible handwriting annotations
@@ -729,6 +1039,25 @@ with the most ink annotations. Summed median cold-render CPU fell from 2.265
 seconds on the Direct input to 0.141 seconds on the study copy. Summed median
 cached-draw wall time fell from 264 to 30 ms. This qualifies the measured pages
 and preset. Native-viewer timing and human reading review remain separate.
+
+The pure-Rust renderer screen covered 37 generated pages and six pages from the
+same authorized BOOX export at 144 DPI. Hayro 0.9.0 and PDF Oxide 0.3.78 rendered
+all six BOOX pages at 2,808 by 3,744 pixels. Across the six pages, Hayro missed
+zero of the 1,793,348 annotation foreground pixels shared by PDFium and PDF.js
+after allowing a one-pixel neighborhood. PDF Oxide missed 19. Both omitted the
+standard Ink drawing without a stored appearance. Both returned 320 by 320
+pixels for the rotated `/UserUnit 2` fixture, where the references returned 640
+by 640. Hayro matched all four known color probes on the color-key fixture.
+
+Four balanced fresh-process runs on the six real pages measured median PDF open
+and raw rendering at 0.77 seconds for Hayro, 1.50 for PDFium, 3.41 for PDF.js
+and 3.45 for PDF Oxide. Median sampled peak process-tree working sets were 298,
+285, 995 and 623 MiB respectively. The runs used a warm file cache and excluded
+PNG encoding and viewing-copy creation. Raw rendering alone took 0.68 seconds
+for Hayro and 1.48 for PDFium. The result supports a limited Hayro
+trial after source eligibility, with the existing PDFium route for unsupported
+cases. Qualify an independent holdout and the full Bitmap pipeline before
+considering deployment.
 
 1. **Profile the current build.** Keep Windows beta qualification, incremental
    save coverage and routing in the existing queue. On frozen short and dense
@@ -952,7 +1281,7 @@ compiler probes establish setup feasibility only.
 | --- | --- | --- |
 | Existing optimizer and Direct work | Start from the [current queue](#current-work-queue) and the [Direct plan](quick-lossless-plan.md) | Use the relevant milestone exit criteria for explicitly requested P13/P14 work |
 | Approximate coordinate or point reduction | Apply the vector decision in the [current queue](#current-work-queue), then check the relevant P16 controls | Advance only with a measurable target and the required opacity, quality and speed evidence |
-| Notes-to-LaTeX research | P17-A/B: inspect the companion, write the transcription contract, and qualify one recognition backend on generated/reference cases | Preserve source coverage and distinguish recognizer output from a compiling skeleton; a known-source TeX smoke under P17-D may be developed independently |
+| Notes-to-LaTeX research | Follow the [PDF-to-LaTeX branch plan](pdf-to-latex-plan.md). Start with the generated-fixture exporter, then qualify one local image recognizer. | Check source coverage, rebuild the exported project, and assess transcription independently of compilation. |
 | BOOX `.note` conversion | P18-A through P18-E: strict vector fork, bounded archive preflight, note_to_pdf adapter, Direct optimization, and reference qualification | P18-A through P18-C complete; P18-D in progress (sampled comparison complete; independent all-page fidelity acceptance gate remains open); separate conversion contract documented in design.md |
 | Public experimental option | Implement the relevant qualified research treatment first | P16-G or P17-F is conditional; no new public mode or automatic default is needed to start research |
 
@@ -1617,6 +1946,9 @@ work. The rendering benefit is a hypothesis until equivalent content is reviewed
 and measured. Original page layout, page count, handwriting, editing identity and
 interactive features are not automatically reproduced by retypesetting. Preserve
 the original separately and explicitly report what the derivative carries forward.
+
+The [PDF-to-LaTeX branch plan](pdf-to-latex-plan.md) applies these research gates
+to a first local pilot and records the patterns to borrow from localVault.
 
 ### P17-A — Define the contract and reuse the local companion selectively
 
@@ -2345,11 +2677,11 @@ when its required evidence is recorded.
   experiments remain queued. Existing exact modes and their gates stay unchanged;
   no meaningful gain is a valid exit.
 - [ ] **P17 — Notes to LaTeX study-copy research.** Follow
-  [P17-A through P17-F](#p17-notes-to-latex-study-copy-research): reuse the companion's
-  ingestion/UI patterns, qualify a math-aware recognizer, preserve figures and
-  source-region coverage, export/rebuild `.tex` plus assets and PDF, and review
-  mathematical content independently of compiler success. This is a separately
-  selected derivative workflow; compare viewing benefit only after content checks.
+  the [branch plan](pdf-to-latex-plan.md) and
+  [P17-A through P17-F](#p17-notes-to-latex-study-copy-research). Build the
+  generated-fixture exporter, then qualify local image recognition and review
+  mathematical content independently of compiler success. Compare viewing
+  benefit after content acceptance.
 
 - [-] **P18 — BOOX `.note` to vector PDF pipeline.** Follow
   [P18-A through P18-E](#p18-boox-note-to-vector-pdf-pipeline): pinned Rust fork

@@ -66,6 +66,44 @@ class BitmapStudyTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'settings'):
             validate_result(replace(job, study_dpi=450))
 
+    def test_parallel_saved_images_check_final_page_and_progress(self):
+        from bitmap_study import _verify_images
+        with PdfWriter() as writer:
+            for width in (72, 90, 108):
+                writer.add_blank_page(width, 96)
+            writer.write(self.source)
+        optimize_bitmap(self.source, self.output, paper='source')
+        report = json.loads(self.output.with_suffix('.json').read_text())
+        self.assertEqual(report['image_verification_workers'], 1)
+        records = report['pages']
+        with PdfReader(self.output) as reader, patch('builtins.print') as progress:
+            _verify_images(reader, records, lambda _: None, 2)
+            self.assertEqual([c.args[0] for c in progress.call_args_list],
+                             [f'Study pages verified: {n}/3' for n in (1, 2, 3)])
+            progress.reset_mock()
+            records[-1]['image_sha256'] = '0' * 64
+            with self.assertRaisesRegex(ValueError, 'image changed'):
+                _verify_images(reader, records, lambda _: None, 2)
+            self.assertEqual(progress.call_count, 2)
+
+    def test_saved_image_rejects_excess_or_trailing_bytes(self):
+        import hashlib
+        import zlib
+        from bitmap_study import _verify_pixels
+        from lossless_verify import UnsupportedPDF, _transport_digest
+        data = b'x' * 131072
+        encoded = zlib.compress(data)
+        digest = hashlib.sha256(data).hexdigest()
+        with self.assertRaisesRegex(ValueError, 'image changed'):
+            _verify_pixels(encoded, 1, digest, lambda _: None)
+        with self.assertRaisesRegex(UnsupportedPDF, 'trailing'):
+            _verify_pixels(encoded + b'x', len(data), digest, lambda _: None)
+        stream = DecodedStreamObject()
+        stream[NameObject('/Filter')] = NameObject('/FlateDecode')
+        stream._data = encoded + b'x'
+        with self.assertRaisesRegex(UnsupportedPDF, 'trailing'):
+            _transport_digest(stream, lambda: None, [0])
+
     def test_rotated_letter_fit(self):
         self.fixture(rotate=True)
         optimize_bitmap(self.source, self.output)
@@ -215,6 +253,199 @@ class BitmapStudyTests(unittest.TestCase):
         self.assertEqual(report['ink_annotations_flattened'], 2)
         self.assertEqual(report['source_preparation']['normalized_missing_OC'], [[0, 0]])
         self.assertTrue(report['source_preparation']['preservation']['complete'])
+        self.assertNotIn('snapshot_method', report['source_preparation'])
+        self.assertTrue(report['snapshot_reader_reused'])
+        self.assertNotIn('review_inventory_reused', report)
+
+    def test_flat_classic_snapshot_matches_full_rewrite(self):
+        from test_overnight import BooxPreprocessingTests
+        from tools import normalize_boox
+        from pdf_runtime import filehash
+        self.fixture(rotate=True)
+        source = BooxPreprocessingTests().incremental(self.root, seed=self.source)
+        original = filehash(source)
+        reference = self.root/'reference.pdf'
+        with patch('tools.normalize_boox._flat_bitmap_index', return_value=None):
+            optimize_bitmap(source, reference, paper='source')
+        with patch('tools.normalize_boox.build_qpdf_candidate', side_effect=AssertionError('Unexpected rewrite')):
+            optimize_bitmap(source, self.output, paper='source')
+        report = json.loads(self.output.with_suffix('.json').read_text(encoding='utf-8'))
+        previous = json.loads(reference.with_suffix('.json').read_text(encoding='utf-8'))
+        proof = report['source_preparation']
+        self.assertEqual(proof['snapshot_method'], 'flat-classic-index')
+        self.assertTrue(proof['active_index']['agreement'])
+        self.assertTrue(proof['preservation']['complete'])
+        self.assertTrue(report['snapshot_reader_reused'])
+        self.assertTrue(report['verification']['complete'])
+        self.assertEqual(report['pages'], previous['pages'])
+        self.assertEqual(report['inventory'], previous['inventory'])
+        self.assertEqual(filehash(source), original)
+        direct = normalize_boox.normalize_classic_incremental(source, self.root/'direct.pdf')
+        self.assertNotIn('snapshot_method', direct)
+
+    def test_classic_source_preload_matches_independent_reader(self):
+        from bitmap_study import open_bitmap_input
+        from test_overnight import BooxPreprocessingTests
+        from tools.normalize_boox import open_direct_input
+
+        with PdfWriter() as writer:
+            page = writer.add_blank_page(120, 100)
+            stream = DecodedStreamObject()
+            stream.set_data(b'1 w 5 5 m 60 90 l S\n')
+            contents = writer._add_object(stream.flate_encode())
+            page[NameObject('/Contents')] = contents
+            orphan = writer._add_object(DictionaryObject({
+                NameObject('/Type'): NameObject('/Annot'),
+                NameObject('/Subtype'): NameObject('/Stamp'),
+                NameObject('/AP'): DictionaryObject({NameObject('/N'): contents}),
+                NameObject('/T'): TextStringObject('Example'),
+            }))
+            writer.add_metadata({'/Title': 'Compressed drawing'})
+            writer.write(self.source)
+        source = BooxPreprocessingTests().incremental(self.root, seed=self.source)
+        progress = []
+        with open_bitmap_input(source, input_progress=lambda *args: progress.append(args)) as (fast, policy):
+            self.assertEqual(fast.bitmap_input_scan['preloaded'], 2)
+            self.assertEqual(progress[-1], (len(fast.xref[0]), len(fast.xref[0])))
+            with open_direct_input(source) as (plain, other_policy):
+                self.assertEqual(policy, other_policy)
+                self.assertFalse(hasattr(plain, 'bitmap_input_scan'))
+                for reader in (fast, plain):
+                    stamp = reader.get_object(orphan.idnum)
+                    self.assertIs(stamp.indirect_reference.pdf, reader)
+                    self.assertEqual(stamp['/T'].original_bytes, b'Example')
+                    self.assertIs(stamp['/AP']['/N'], reader.get_object(contents.idnum))
+                self.assertEqual(fast.get_object(contents.idnum)._data, plain.get_object(contents.idnum)._data)
+        optimize_bitmap(source, self.output, paper='source', skip_verification=True)
+        report = json.loads(self.output.with_suffix('.json').read_text())
+        self.assertEqual(report['input_scan']['preloaded'], 2)
+        self.assertTrue(report['source_preparation']['preservation']['complete'])
+        self.assertTrue(report['snapshot_reader_reused'])
+
+    def test_classic_source_preload_still_rejects_orphan_signature_fields(self):
+        from test_overnight import BooxPreprocessingTests
+        from tools.bitmap_objects import preload_classic_objects
+        with PdfWriter() as writer:
+            writer.add_blank_page(120, 100)
+            writer._add_object(DictionaryObject({
+                NameObject('/Type'): NameObject('/Annot'), NameObject('/FT'): NameObject('/Sig')}))
+            writer.add_metadata({'/Title': 'Orphan signature'})
+            writer.write(self.source)
+        source = BooxPreprocessingTests().incremental(self.root, seed=self.source)
+        scans = []
+
+        def observe(reader, **options):
+            preload_classic_objects(reader, **options)
+            scans.append(reader.bitmap_input_scan)
+
+        with patch('bitmap_study.preload_classic_objects', observe):
+            with self.assertRaisesRegex(ValueError, 'signature'):
+                optimize_bitmap(source, self.output, paper='source', skip_verification=True)
+        self.assertEqual(scans[0]['preloaded'], 1)
+        self.assertFalse(self.output.exists())
+
+    def test_source_dictionary_subset_and_fallback(self):
+        from io import BytesIO
+        from lossless_verify import strict_parsing
+        from pypdf.generic import read_object
+        from tools.bitmap_objects import _dictionary
+
+        class Reader:
+            strict = True
+
+        reader = Reader()
+        header = b'17 0 obj\r\n'
+        body = (rb'<</Type/Annot/Name/#23ink/Rect[.1234567890123456789 2 -4 7.5]'
+                rb'/T(a\\b\(c\))/AP<</N 19 0 R>>/Flags[true false]>>')
+        data = header + body + b'\r\nendobj\n'
+        actual = _dictionary(data, 0, len(data), 17, reader, {})
+        with strict_parsing():
+            expected = read_object(BytesIO(body + b'\nendobj\n'), reader)
+        self.assertEqual(actual, expected)
+        self.assertEqual(actual['/Rect'][0].exact_decimal, expected['/Rect'][0].exact_decimal)
+        self.assertEqual(actual['/T'].original_bytes, expected['/T'].original_bytes)
+        keys = {}
+        first = _dictionary(data, 0, len(data), 17, reader, keys)
+        second = _dictionary(data, 0, len(data), 17, reader, keys)
+        self.assertIs(next(iter(first)), next(iter(second)))
+        self.assertIsNot(first['/Type'], second['/Type'])
+        self.assertIsNot(first['/AP'], second['/AP'])
+        self.assertEqual(first['/T'].autodetect_pdfdocencoding, expected['/T'].autodetect_pdfdocencoding)
+        self.assertIsNone(_dictionary(data, 0, len(data), 18, reader, {}))
+        self.assertIsNone(_dictionary(data, 0, len(data)-4, 17, reader, {}))
+        for invalid in (
+                b'<</Type/Annot/Type/Sig>>', b'<</Type/Annot/T#79pe/Sig>>',
+                b'<</Type/Annot/X<4142>>>', b'<</Type/Annot/X(a(b)c)>>',
+                rb'<</Type/Annot/X(\101)>>', b'<</Type/Annot/X 1 2 R>>',
+                b'<</Type/Annot/X 1 %comment\n>>', b'<</Type/Annot/X>>',
+                b'<</Type/Annot/X[1 2>>', b'<</Type/Annot/X[' + b'1 '*260 + b']>>',
+                b'<</Type/Annot/X' + b'['*9 + b']'*9 + b'>>',
+                b'<</Type/Annot/X(' + b'y'*16384 + b')>>',
+                b'<</Filter/FlateDecode/Length 5 0 R>>stream\nabc\nendstream',
+                b'<</Filter/FlateDecode/Length 2>>stream\nabc\nendstream',
+                b'<</Filter/FlateDecode/Length 3>>stream\nabc\nunexpected',
+                b'<</Filter/FlateDecode/Length 4>>stream\nabc\nendstream'):
+            record = header + invalid + b'\nendobj\n'
+            with self.subTest(record=invalid[:60]):
+                self.assertIsNone(_dictionary(record, 0, len(record), 17, reader, {}))
+
+    def test_flat_snapshot_checks_candidate_index_and_refuses_changed_orphans(self):
+        from test_overnight import BooxPreprocessingTests
+        from tools import normalize_boox
+        from lossless_verify import PreservationMismatch
+
+        with PdfWriter() as writer:
+            writer.add_blank_page(72, 96)
+            writer._add_object(TextStringObject('UnusedValue'))
+            writer.add_metadata({'/Title': 'Original'})
+            writer.write(self.source)
+        source = BooxPreprocessingTests().incremental(self.root, seed=self.source)
+        verify_index = normalize_boox._verify_active_index
+
+        def disagree(path, *args):
+            if Path(path) != source:
+                raise ValueError('Candidate index disagreement')
+            return verify_index(path, *args)
+
+        with patch('tools.normalize_boox._verify_active_index', disagree):
+            with self.assertRaisesRegex(ValueError, 'Candidate index disagreement'):
+                optimize_bitmap(source, self.output, paper='source', skip_verification=True)
+        self.assertFalse(self.output.exists())
+        verify = normalize_boox.verify_lossless
+
+        def change_orphan(original, candidate, *args, **kwargs):
+            data = candidate.read_bytes()
+            self.assertIn(b'UnusedValue', data)
+            candidate.write_bytes(data.replace(b'UnusedValue', b'EditedValue'))
+            return verify(original, candidate, *args, **kwargs)
+
+        with patch('tools.normalize_boox.verify_lossless', change_orphan):
+            with self.assertRaisesRegex(PreservationMismatch, 'unreferenced'):
+                optimize_bitmap(source, self.output, paper='source')
+        self.assertFalse(self.output.exists())
+
+    def test_retained_snapshot_is_bound_to_prepared_bytes_and_closed_on_failure(self):
+        from test_overnight import BooxPreprocessingTests
+        from tools.normalize_boox import normalize_classic_incremental
+
+        self.fixture()
+        source = BooxPreprocessingTests().incremental(self.root, seed=self.source)
+        retained = []
+
+        def change_snapshot(*args, _retain_snapshot_reader, **kwargs):
+            def alter(reader, scope):
+                retained.append(reader)
+                _retain_snapshot_reader(reader, scope)
+                reader.stream.seek(0, 2)
+                reader.stream.write(b'changed')
+            return normalize_classic_incremental(*args, _retain_snapshot_reader=alter, **kwargs)
+
+        with patch('tools.normalize_boox.normalize_classic_incremental', change_snapshot):
+            with self.assertRaisesRegex(ValueError, 'does not match the verified snapshot'):
+                optimize_bitmap(source, self.output, paper='source', skip_verification=True)
+        self.assertEqual(len(retained), 1)
+        self.assertTrue(retained[0].stream.closed)
+        self.assertFalse(self.output.exists())
 
     def test_bitmap_declines_handwriting_with_comments_hidden_flags_or_missing_resources(self):
         cases = (('comment', 'interactive annotations'), ('hidden', 'visibility flags'),
@@ -414,6 +645,7 @@ class BitmapStudyTests(unittest.TestCase):
                       'Study pages verified: 1/1', 'Stage: publication']
         self.assertEqual([line for line in progress if line in milestones], milestones)
         self.assertEqual(verified_page_fraction('Study pages rasterized: 1/2'), .5)
+        self.assertEqual(verified_page_fraction('Study input objects scanned: 4096/16384'), .25)
         self.assertEqual(verified_page_fraction('Study pages verified: 1/1'), 1)
         _, raster_end = stage_progress('study rasterization', 10)
         verification_start, verification_end = stage_progress('study saved verification', raster_end)
@@ -460,6 +692,8 @@ class BitmapStudyTests(unittest.TestCase):
         self.assertIsNone(rejected.output)
         self.assertIn('Page 2.', confirmation_text([rejected]))
         self.assertIn('Choose a smaller paper size or a lower DPI', rejected.error)
+        with self.assertRaisesRegex(ValueError, 'Page 2.*smaller paper size'):
+            preflight(self.source, paper='source', dpi=600, flatten_text=True)
         for paper, dpi in (('source', 300), ('letter', 600)):
             with self.subTest(paper=paper, dpi=dpi):
                 job = plan_batch([self.source], profile='bitmap', study_paper=paper, study_dpi=dpi)[0]
@@ -468,6 +702,29 @@ class BitmapStudyTests(unittest.TestCase):
             optimize_bitmap(self.source, self.output, paper='source', dpi=600)
         self.assertEqual(self.source.read_bytes(), original)
         self.assertEqual(list(self.root.iterdir()), [self.source])
+
+    def test_review_reads_sizes_without_loading_drawings_only_with_text_consent(self):
+        from contextlib import closing
+        import pypdfium2 as pdfium
+        from pypdf.generic import FloatObject, RectangleObject
+        with PdfWriter() as writer:
+            for angle in (0, 90, 180, 270):
+                page = writer.add_blank_page(150, 200)
+                page.cropbox = RectangleObject([3.25, 9, 120.5, 183.75])
+                page.rotate(angle)
+                page[NameObject('/UserUnit')] = FloatObject('1.25')
+            writer.write(self.source)
+        with pdfium.PdfDocument(self.source) as document:
+            for i in range(len(document)):
+                with closing(document[i]) as page:
+                    self.assertEqual(document.get_page_size(i), page.get_size())
+        with patch.object(pdfium.PdfDocument, '__getitem__', side_effect=AssertionError('Loaded page')):
+            self.assertEqual(preflight(self.source, paper='source', flatten_text=True)['pages'], 4)
+            with patch('bitmap_study.MAX_DECODED_BYTES', 1):
+                with self.assertRaisesRegex(ValueError, 'grayscale'):
+                    preflight(self.source, flatten_text=True)
+        with patch.object(pdfium.PdfDocument, 'get_page_size', side_effect=AssertionError('Skipped text check')):
+            self.assertEqual(preflight(self.source, flatten_text=False)['pages'], 4)
 
     def test_known_xref_wrapper_requires_complete_graph_proof(self):
         data = bytearray(b'%PDF-1.5\n')
@@ -537,7 +794,7 @@ class BitmapStudyTests(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_real_batch_child_receives_reviewed_settings(self):
-        self.fixture()
+        self.handwriting_fixture()
         from batch_workflow import BatchController, plan_batch
         job = plan_batch([self.source], profile='bitmap', study_paper='source', study_dpi=450)[0]
         controller = BatchController([job])
@@ -545,6 +802,71 @@ class BitmapStudyTests(unittest.TestCase):
         self.assertEqual(controller.jobs[0].status, 'optimized', controller.jobs[0].error)
         report = json.loads(job.output.with_suffix('.json').read_text())
         self.assertEqual(report['settings'], {'paper': 'source', 'dpi': 450, 'flatten_text': False})
+        self.assertTrue(report['review_inventory_reused'])
+        self.assertTrue(report['verification']['complete'])
+        self.assertEqual(report['inventory']['page_ink_counts'], [1, 1])
+
+        optimize_bitmap(self.source, self.output, paper='source', dpi=450)
+        with PdfReader(job.output) as reviewed, PdfReader(self.output) as fresh:
+            self.assertEqual(len(reviewed.pages), len(fresh.pages))
+            for left, right in zip(reviewed.pages, fresh.pages):
+                self.assertEqual(left.mediabox, right.mediabox)
+                self.assertEqual(left.get_contents().get_data(), right.get_contents().get_data())
+                self.assertEqual(left['/Resources']['/XObject']['/StudyImage'].get_data(),
+                                 right['/Resources']['/XObject']['/StudyImage'].get_data())
+
+    def test_stale_or_unusable_review_inventory_runs_full_intake(self):
+        from copy import deepcopy
+        from bitmap_study import inventory
+        from batch_workflow import plan_batch
+
+        self.fixture()
+        job, = plan_batch([self.source], profile='bitmap', study_paper='source')
+        evidence = job._bitmap_review
+        stale_code = deepcopy(evidence)
+        stale_code['context']['code_sha256'] = '0'*64
+        stale_tool = deepcopy(evidence)
+        stale_tool['context']['tools']['pypdf'] = '0'
+        malformed = deepcopy(evidence)
+        malformed['inventory']['page_ink_counts'] = []
+        cases = (
+            ('paper', evidence, {'paper': 'a5'}),
+            ('dpi', evidence, {'dpi': 450}),
+            ('text', evidence, {'flatten_text': True}),
+            ('unverified', evidence, {'skip_verification': True}),
+            ('stale-code', stale_code, {}),
+            ('stale-tool', stale_tool, {}),
+            ('malformed', malformed, {}),
+        )
+        for label, review, overrides in cases:
+            with self.subTest(label=label), patch('bitmap_study.inventory', wraps=inventory) as inspected:
+                output = self.root/f'{label}.pdf'
+                options = {'paper': 'source', **overrides}
+                optimize_bitmap(self.source, output, job.source_sha256, _review_evidence=review, **options)
+                inspected.assert_called_once()
+                report = json.loads(output.with_suffix('.json').read_text())
+                self.assertNotIn('review_inventory_reused', report)
+                self.assertEqual(report['verification']['complete'], label != 'unverified')
+
+    def test_review_inventory_cannot_cover_changed_source(self):
+        from batch_workflow import BatchController, filehash, plan_batch
+
+        self.fixture()
+        job, = plan_batch([self.source], profile='bitmap', study_paper='source')
+        self.assertIsNotNone(job._bitmap_review)
+        self.fixture(annotation=True)
+
+        result, = BatchController([job]).run()
+        self.assertEqual(result.status, 'rejected')
+        self.assertIn('source changed', result.error)
+        with self.assertRaisesRegex(ValueError, 'reviewed source hash'):
+            optimize_bitmap(self.source, self.output, job.source_sha256, paper='source',
+                            _review_evidence=job._bitmap_review)
+        with self.assertRaisesRegex(ValueError, 'interactive annotations'):
+            optimize_bitmap(self.source, self.output, filehash(self.source), paper='source',
+                            _review_evidence=job._bitmap_review)
+        self.assertFalse(self.output.exists())
+        self.assertFalse(job.output.exists())
 
     def test_source_race_and_hidden_layers_never_publish(self):
         from bitmap_study import filehash

@@ -80,10 +80,56 @@ class FlpdfPackerTests(unittest.TestCase):
                     self.assertTrue(report['verification']['complete'])
                     if mode == 'bitmap':
                         self.assertEqual(report['bitmap_compression'], {'rust_pages':2, 'python_pages':0})
+                        self.assertGreater(report['drawing_checks']['rust_streams'], 0)
                         self.assertEqual([page['color'] for page in report['pages']], ['L', 'RGB'])
                         self.assertEqual(report['acceptance_context']['rust_bitmap_deflater']['library_sha256'],
                                          filehash(deflater))
         self.assertEqual(filehash(self.source), source_hash)
+
+    def test_native_resource_scan_matches_nested_forms_and_falls_back_on_text(self):
+        from bitmap_study import preflight
+        from pypdf.generic import NumberObject
+
+        library = self.packer.with_name('pdf_navigation_pilot.dll')
+        with PdfWriter() as writer:
+            page = writer.add_blank_page(72, 96)
+            form = DecodedStreamObject()
+            form.update({NameObject('/Subtype'): NameObject('/Form'),
+                         NameObject('/BBox'): ArrayObject([NumberObject(x) for x in (0, 0, 72, 96)])})
+            form.set_data(b'/GS gs 0 0 0 RG 1 j 1 J\n' + b'1 w 0 0 m 42 60 l S\n' * 350)
+            form[NameObject('/Resources')] = DictionaryObject({
+                NameObject('/ExtGState'): DictionaryObject({NameObject('/GS'): DictionaryObject()})})
+            page[NameObject('/Resources')] = DictionaryObject({
+                NameObject('/XObject'): DictionaryObject({NameObject('/Ink'): writer._add_object(form)})})
+            content = DecodedStreamObject()
+            content.set_data(b'q 1 0 0 1 0 0 cm /Ink Do Q')
+            page[NameObject('/Contents')] = writer._add_object(content)
+            writer.write(self.source)
+            baseline = self.folder/'baseline.pdf'
+            with patch.dict(os.environ, {'PDF_RUST_BITMAP_DEFLATE':''}):
+                optimize_bitmap(self.source, baseline, paper='source')
+            with patch.dict(os.environ, {'PDF_RUST_BITMAP_DEFLATE':str(library)}):
+                copy = self.folder/'native.pdf'
+                optimize_bitmap(self.source, copy, paper='source')
+                native = json.loads(copy.with_suffix('.json').read_text(encoding='utf-8'))
+                reference = json.loads(baseline.with_suffix('.json').read_text(encoding='utf-8'))
+                self.assertEqual(native['pages'], reference['pages'])
+                self.assertEqual(native['drawing_checks']['rust_streams'], 2)
+                for body, error in ((b'/Ink Do /Lost Do', '/XObject /Lost'),
+                                    (b'/Ink Do BT /Unknown 12 Tf (x) Tj ET', '/Font /Unknown'),
+                                    (b'/Missing gs', '/ExtGState /Missing'),
+                                    (b'/GS 2 gs', 'Invalid drawing resource operands')):
+                    with self.subTest(body=body):
+                        content.set_data(body)
+                        writer.write(self.source)
+                        with self.assertRaisesRegex(ValueError, error):
+                            preflight(self.source, paper='source', flatten_text=True)
+                content.set_data(b'/Ink Do')
+                form[NameObject('/Resources')][NameObject('/ColorSpace')] = DictionaryObject({
+                    NameObject('/DefaultRGB'): NameObject('/Missing')})
+                writer.write(self.source)
+                with self.assertRaisesRegex(ValueError, '/ColorSpace /Missing'):
+                    preflight(self.source, paper='source')
 
     def test_bitmap_falls_back_after_independent_native_candidate_rejection(self):
         self.fixture()

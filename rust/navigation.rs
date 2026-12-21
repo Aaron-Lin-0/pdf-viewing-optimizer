@@ -4,8 +4,12 @@ use std::io::Write;
 #[cfg(feature = "flpdf-pack")]
 mod bitmap_deflate;
 mod exact_ink;
+#[cfg(feature = "flpdf-pack")]
+mod flat_index;
 mod pdf_tokens;
 mod probe_worker;
+#[cfg(feature = "flpdf-pack")]
+mod snapshot_objects;
 
 pub use probe_worker::{serve_probe, Probe};
 

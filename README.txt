@@ -34,6 +34,7 @@ Start with US Letter and 300 DPI. A3, A4, A5, A6, ISO B5, US Legal and US Tabloi
 are also available. Original size keeps the source page dimensions. Higher DPI
 shows finer detail and can make larger files. If review says a page is too large,
 choose a smaller paper size or a lower DPI.
+Use Preview quality… to compare a page and its close-up before starting a conversion.
 
 Compare equations and small marks with the original before using the copy.
 For fonts or searchable text, explicitly select Flatten text in the copy or add
@@ -87,9 +88,10 @@ In a Git checkout, Update PDF Viewing Optimizer.cmd performs a clean fast-forwar
 pull and reruns setup. It stops when local changes exist. Extracted releases must be
 updated by installing a newer release into a separate folder.
 
-On Windows, open Create Viewing Copies.cmd and select one or more PDFs. After each
-picker, choose whether to add PDFs from another folder; canceling a later picker
-keeps the current selection. Files run one at a time after you review and confirm
+On Windows, open Create Viewing Copies.cmd and select one or more PDFs.
+Use Choose files again to add files from another folder. In the file list,
+Delete removes highlighted rows and Ctrl+C copies their full paths.
+Canceling the picker keeps the current list. Files run one at a time after you review and confirm
 each source-to-output mapping. Duplicate
 selections collapse to one job. The Optimizer selector defaults to the repository's
 PDF Viewing Optimizer (recommended). qpdf-only and PyMuPDF-only runs remain available
@@ -106,9 +108,12 @@ always run again. The GUI shows stage age and applies a six-hour/10-GiB limit pe
 When an updated export replaces the PDF at the same path, Direct can reuse the
 144-DPI PDFium comparison for unchanged pages from recent adjacent checkpoints.
 Each revision gets a separate output. Keep the prior run folder for reuse.
-It checks required components before selection. Keyboard shortcuts: Alt+S setup,
+Bitmap automatically renders up to six pages in parallel when CPU and RAM
+allow. The Rust-assisted build can also convert and compress PDFium pixels.
+Open Show details for Check setup, Inspect PDF, the activity log and Thorough
+tuning. Ctrl+L opens and focuses the activity log. Use Alt+S for setup,
 Alt+O optimizer, Alt+P choose files, Alt+R review, Alt+I inspect drawing
-opportunities, Alt+G parallel generation, Alt+T stop after current, Ctrl+L activity log. Long paths remain
+opportunities, Alt+G parallel generation and Alt+T stop after current. Long paths remain
 available in a resizable, scrollable review window.
 The progress bar combines the completed-file count with an approximate percentage
 for the active file. The status line shows the active file, stage and stage age.

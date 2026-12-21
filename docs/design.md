@@ -27,13 +27,35 @@ produce a source-size 300-DPI bitmap when Letter was selected. Each page is capp
 at 40 million rendered pixels. Windows batch review checks the selected paper
 and DPI using the rendering geometry before offering to start a job. Review
 also rejects settings whose cumulative grayscale bytes alone exceed the
-decoded-image budget. RGB is
+decoded-image budget. With explicit text flattening, review asks PDFium for
+each page's size by index. This avoids loading the page drawing program
+solely for its dimensions. Without consent the reviewer still loads every
+page to test for searchable text. Rendering always loads the page, checks
+annotation and text constraints, recomputes geometry and verifies pixel count.
+RGB is
 retained unless all channels are equal. Images use lossless Flate transport
 after raster conversion. The optional Rust compressor uses the same zlib
 format and level, with the existing saved-pixel proof. The raster pass
 limits the full document to 256 MiB of encoded images and 1 GiB of decoded
 image data. The saved-file verifier also enforces its 512 MiB file limit and
 checks image bytes incrementally.
+
+The Windows preview draws a selected source page and its Bitmap rendering at
+matched content scale. It offers a movable close-up and uses the selected paper
+and DPI. The preview is visual feedback. Review and run performs full eligibility
+checks and any necessary source repair.
+
+A verified batch job may reuse its review's drawing inventory when strict review
+and the worker read the same original bytes, and the paper, DPI, text setting,
+policy and tool identities match. For flat classic saves, review predicts the
+snapshot hash from the exact source prefix and consolidated index. Only the
+inventory, its checksum and the expected identities travel over the private
+batch pipe. The worker still builds and checks the snapshot, including its
+active bindings, object graph and unreferenced objects. The verified hash,
+fresh reader bytes, policy and page count must agree before reuse. Missing
+evidence, a layer repair, another rewrite, a standalone job or skipped
+verification requires a fresh inventory. All verified jobs still check
+retained features and saved images. No cross-session cache is trusted.
 The existing reachability cleanup removes original drawing/resource graphs that
 the bitmap pages no longer reference. The default qpdf packing pass removes
 storage gaps. The opt-in flpdf packer may supply a smaller intermediate when the
@@ -49,16 +71,24 @@ after rasterization. The report records the count. Editable ink and vector zoom
 detail are lost in the copy. Other annotations, actions and annotated comments
 are refused.
 
-By default Bitmap accepts font-free PDFs. **Flatten text**
+By default Bitmap requires text-free pages. **Flatten text**
 (`--study-flatten-text`) explicitly permits rasterizing supported text. Visible
 text becomes pixels and the copy loses text search, selection, copying and OCR.
 Preflight resolves fonts selected by page drawing and graphics state. It supports
 Type 1, Multiple Master Type 1, TrueType and Type 0 fonts with a resolved CID font.
-Forms, links/comments, tagged content, named destinations/actions, positional
+Active forms, links/comments, tagged content, named destinations/actions, positional
 bookmarks, hidden/alternate/automatic layers and optional-content membership
 expressions remain unsupported. Preflight rejects missing drawing resources and
 cycles before rasterization. Flat and nested Fit bookmarks targeting existing
 local pages are supported across exporters. Chained bookmark actions are declined.
+An empty form dictionary with only an empty Fields array and an opening
+destination that directly identifies an existing page with Fit are supported.
+When the font or optional-content test would refuse a file, a bounded walk
+from every trailer root can prove that stale objects are unreachable. A
+simple Type 1 declaration in page resources can be unused. Text operators,
+font selections in graphics states and extracted text still require consent.
+Unresolved graphs and exhausted walk budgets fail closed. The signature
+check always covers all active objects, including unreachable objects.
 Bookmarks, labels, attachments,
 metadata and private navigation data are cloned and independently compared after
 normalizing the declared geometry and layer changes. All-visible layers flatten;
@@ -68,14 +98,138 @@ source-hash checks, budgets, exclusive publication and rollback apply.
 
 Bitmap checks drawing resources page by page. A complete literal BOOX drawing
 with one resolved pen state uses the restricted drawing grammar. Other
-appearances use the generic resource walk. The feature proof reads the checked
-source graph without mutating it. Page drawing, resources and annotation edges
+appearances use the generic resource walk. In the Rust build, a bounded scanner
+recognizes complete path streams and passes every device color, graphics state
+and XObject reference to the same resource checks in order. Text, inline images,
+escaped names, unfamiliar syntax and streams beyond the scanner limits use
+the full Python parser. The scanner reads drawing commands without rewriting them.
+
+During Bitmap input checks, a classic incremental PDF with generation-zero
+entries and no index holes can preload simple annotation dictionaries and
+Flate streams into the source reader. Each scan must match the indexed object
+number and a complete, bounded dictionary. A stream also needs a direct
+length and matching end markers. The ordinary strict parser handles anything
+outside this subset. The cache lasts only for that reader. Signature checks
+still visit every active object, including objects outside the page tree.
+The Rust-assisted build first feeds each object to the bounded native scanner.
+Each input span ends at the next active offset or classic revision table,
+whichever comes first. A native decline falls through to the Python subset
+reader and then the standard parser. The report records indexed and preloaded
+counts in `input_scan`, including native and Python preload counts when
+available. Input and snapshot scans share parser code but never reuse parsed
+values, key caches, index entries or references across readers.
+
+For these incremental inputs a single-threaded Bitmap worker defers cyclic
+garbage collection through writer cloning. Both reader caches are explicitly
+closed before rendering, and the previous collector setting is restored on
+success and on failure. Threaded hosts retain the shorter per-scan scope.
+The bounded Rust grammar permits direct construction of exact integers and
+printable ASCII strings with their original bytes and PDFDocEncoding flags.
+Values remain distinct even when they have the same contents.
+
+The saved flat snapshot gets an independent strict reader with its own
+index and cache. The optional Rust library reads simple annotations and
+Flate streams directly from the candidate bytes. It checks the indexed
+object number, dictionary keys, nested values, delimiters, stream length
+and object end. It returns typed byte spans. The reader constructs fresh
+objects with exact decimal values and candidate-local references. The
+scanner limits syntax to 16 KiB, 256 tokens and eight nested containers.
+Unsupported objects use the standard parser. Without this library the
+standard parser reads the entire candidate. Both routes run signature,
+index and full graph checks, including unreferenced objects.
+
+For classic incremental saves, Bitmap can keep the in-memory reader used to
+prove the snapshot. Its bytes and the prepared file must match the verified
+snapshot hash. Other reader types reopen the prepared file for strict parsing.
+The feature proof reads the checked source graph without mutating it.
+Page drawing, resources and annotation edges
 that the bitmap will replace are detached before cloning. Other references stay
 in the verified graph. PDFium draws from the unchanged prepared file.
 
+Bitmap uses separate spawned processes for page work. A single parent writes
+the result in page order and applies the cumulative decoded and encoded byte
+limits. Jobs under eight pages run serially. Otherwise the worker count is
+bounded by six, half the logical CPUs, and one worker per four pages.
+The writer clones the retained content and the controller records each page's
+physical unit before closing the source and snapshot readers. It then samples
+available RAM. The estimate reserves 2 GiB of headroom and allows 1 GiB per
+worker for paper sizes up to ten million pixels and 1.5 GiB for larger or
+original-size pages.
+Unknown available memory selects the serial path. Parallel workers receive
+new groups on completion, even while an earlier group is still rendering.
+The parent checks every returned index and writes groups in source order.
+It admits at most one outstanding task per worker, and pauses new submissions
+when completed groups waiting for the writer reach the worker count or
+128 MiB of encoded data. In-flight tasks can finish after that threshold.
+The existing image and document limits still apply. Each group opens its own PDFium document and closes
+pages and bitmaps as it goes. Parallel jobs can share an open document for
+up to three consecutive pages when the chosen paper fits in ten million
+pixels. Original-size and larger canvases reopen on every page. The existing
+40-million-pixel limit still applies to every page.
+
+The optional Rust encoder reads native PDFium gray, BGR, BGRx or BGRA rows
+with their declared stride. It drops padding, emits gray only when all three
+color components agree at every pixel, and otherwise emits RGB. It hashes
+those bytes and compresses them with level-six Flate before releasing the
+bitmap. The native loop specializes three- and four-byte pixels and packs
+gray samples as it checks them. A color mismatch restarts packing in RGB.
+Other formats or an unavailable encoder retain the Pillow conversion.
+Each worker checks the configured Rust library identity. Reports record
+worker count, grouping, native and fallback page counts and summed worker
+durations under `rasterization`. The rasterization stage wall time includes
+process startup, file I/O, ordered assembly and shutdown. Summed worker
+durations overlap. Saved-image verification still compares the decoded
+payload and placement for each page unless explicitly skipped.
+
 Bitmap uses adaptive Direct's verified snapshot preparation for supported
 incremental saves, including classic BOOX saves with recognized absent ink
-layer references. It separately supports the exact paired qpdf warnings for a malformed
+layer references. When a classic save has a dense generation-zero index, a
+standard trailer and no missing layers, Bitmap can copy the entire object
+area and replace the last table with the active bindings. This private
+snapshot can contain older revisions and stays inside temporary storage.
+The original and snapshot both undergo qpdf syntax checks. The new table
+must agree with the independent index readers, and the full graph comparison
+checks all values, streams and references. Unreferenced objects are paired
+directly by identity. A different offset, generation or reference fails the
+proof. Other supported layouts use the existing qpdf rewrite.
+
+On Windows the verified flat snapshot moves to its private working path
+with an exclusive rename. If the filesystem cannot rename it, an exclusive
+copy is used. Other platforms keep the exclusive copy. Both paths check
+the destination against the hash computed from the original object region
+and new table, and recheck the source before returning.
+
+For a reviewed flat Bitmap input with a pinned source hash and Rust
+scanner, qpdf starts checking the original as the private snapshot is
+written. The second syntax check is queued as soon as the file closes.
+The original and snapshot share an identical object region. The verifier
+hashes that prefix once, copies the hash state and adds the respective
+suffixes. The reviewed reader and source file must both match the pinned
+hash. The active source index is checked again before the graph comparison.
+The app waits for both syntax checks and confirms the candidate hash before
+publication. The report records this scheduling choice in
+`snapshot_scan.early_syntax` and the source recheck time in `snapshot_timings`.
+When both syntax workers are available, the flat Bitmap path can hash the
+source and temporary copy concurrently. Each file is read again after the
+move, and the retained reader and working file are independently hashed
+before use. Results from an earlier boundary cannot satisfy a later check.
+
+The flat snapshot checks qpdf's candidate index before starting the graph
+walk. For a dense generation-zero index, Rust can format the classic rows
+and compare the entire ordered qpdf listing with the active offsets. Any
+unsupported listing or mismatch must pass the full Python index checker.
+The graph walk checks matching direct scalar values before constructing
+diagnostic paths, retaining the exact decimal, byte and reference checks.
+On systems reporting at least four logical CPUs and 4 GiB of available
+RAM, the Rust-assisted path can run the source and snapshot qpdf syntax
+checks concurrently. Otherwise the syntax checks run sequentially. Both
+must succeed before the snapshot can be used. The preparation report gives
+the native and fallback object counts and syntax worker count in
+`snapshot_scan` when Rust participates. The `snapshot_timings` values are
+seconds. The syntax checks overlap the candidate read and graph comparison,
+so the individual durations do not add up to `parallel_wall`.
+
+Bitmap separately supports the exact paired qpdf warnings for a malformed
 xref-stream terminator and its missing self-entry. A clean temporary snapshot
 copies the entire object region byte-for-byte, then adds the missing xref self-entry
 and terminator. Independent checks require identical object bytes, index bindings
@@ -83,6 +237,14 @@ and trailer values; orphans therefore remain intact. Only unfiltered xref stream
 with the supported layout qualify. All other warnings remain blocking;
 signature and encryption rejection remains in force. The report records the
 original and snapshot hashes, warnings and proof. The original keeps its save history.
+
+Verified Bitmap exports reuse the rendering worker count, capped at four,
+for saved image decompression and SHA-256 checks. Serial exports keep these
+checks on the caller. Only the caller reads PDF objects and checks placement.
+Each task receives compressed bytes and a decoded size bounded by the original
+raster plan. At most one task per worker is outstanding. Progress advances
+in page order after successful checks, including the last partial group.
+The report records the limit in `image_verification_workers`.
 
 Every saved image payload, dimensions and placement program are checked, together
 with qpdf syntax and retained feature signatures. This proves saved-image integrity,
@@ -301,7 +463,10 @@ mapping for confirmation. When Windows path limits require it, planning uses a
 compact adjacent output name with matching reports and checkpoint, or rejects the
 path in review if the optimizer's working files still would not fit. An explicit
 CLI/API destination remains caller-owned.
-The picker can be reopened to accumulate files from multiple folders. The main
+The picker adds files from multiple folders without a follow-up prompt.
+The main view shows file names and folders, the applicable copy settings,
+verification choice and review action. Show details reveals inspection,
+setup, Thorough tuning and activity. The main
 window retains the selection while the user adjusts settings. Opening batch review
 snapshots those settings and plans the batch. Returning to settings keeps the
 selection and a new review plans it with the new settings. The controller

@@ -29,6 +29,171 @@ def make_pdf(path, encrypted=False):
     writer.write(path)
 
 
+def make_preview_pdf(path):
+    from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, NameObject, NumberObject
+
+    def numbers(*values):
+        return ArrayObject([NumberObject(value) for value in values])
+
+    with PdfWriter() as writer:
+        page = writer.add_blank_page(440, 210)
+        page.cropbox.lower_left = (20, 15)
+        page.cropbox.upper_right = (420, 195)
+        page.rotate(90)
+        annotation = DictionaryObject({
+            NameObject('/Type'): NameObject('/Annot'),
+            NameObject('/Subtype'): NameObject('/Ink'),
+            NameObject('/F'): NumberObject(4),
+            NameObject('/Rect'): numbers(212, 99, 228, 111),
+            NameObject('/InkList'): ArrayObject([numbers(217, 103, 220, 107, 224, 103)]),
+            NameObject('/C'): numbers(1, 0, 0),
+        })
+        page[NameObject('/Annots')] = ArrayObject([writer._add_object(annotation)])
+        detail = DecodedStreamObject()
+        detail.set_data(b'0 g 223 107 .35 .35 re f 217 101 7 .4 re f')
+        page[NameObject('/Contents')] = writer._add_object(detail)
+        writer.add_blank_page(100, 65)
+        writer.write(path)
+
+
+class BitmapPreviewTests(unittest.TestCase):
+    def test_preview_matches_the_study_raster_at_both_scales_with_rotated_ink(self):
+        from contextlib import ExitStack
+        from io import BytesIO
+        from PIL import Image, ImageChops
+        from pypdf import PdfReader
+        from bitmap_preview import PREVIEW_DETAIL_SIZE, bitmap_preview
+        from bitmap_study import optimize_bitmap
+
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
+            source = Path(folder) / 'rotated ink.pdf'
+            output = Path(folder) / 'rotated ink.study.pdf'
+            make_preview_pdf(source)
+            source_hash = filehash(source)
+            first = bitmap_preview(source, 1, 'letter', 300, False)
+            second = bitmap_preview(source, 1, 'letter', 450, False)
+            total, paper, box, images = first
+            self.assertEqual(total, 2)
+            self.assertEqual(first[:3], second[:3])
+            self.assertNotEqual(images[3], second[3])
+            self.assertEqual(list(Path(folder).iterdir()), [source])
+            optimize_bitmap(source, output)
+            with PdfReader(output) as saved, ExitStack() as stack:
+                original, study, original_detail, study_detail = [
+                    stack.enter_context(Image.open(BytesIO(image))) for image in images]
+                self.assertEqual(original.size, study.size)
+                self.assertEqual(original.height, paper[1])
+                self.assertLess(original.width, paper[0])
+                self.assertLess(original.width, original.height)
+                self.assertEqual(original_detail.size, PREVIEW_DETAIL_SIZE)
+                self.assertEqual(study_detail.size, PREVIEW_DETAIL_SIZE)
+                for image in (original, study, original_detail, study_detail):
+                    with ImageChops.subtract(image.getchannel('R'), image.getchannel('G')) as ink:
+                        self.assertIsNotNone(ink.getbbox(), 'The red Ink annotation must be visible.')
+                payload = saved.pages[0]['/Resources']['/XObject']['/StudyImage']
+                size = int(payload['/Width']), int(payload['/Height'])
+                raw = stack.enter_context(Image.frombytes('RGB', size, payload.get_data()))
+                crop = tuple(fraction * dimension for fraction, dimension in zip(box, size * 2))
+                expected_page = stack.enter_context(raw.resize(study.size, Image.Resampling.LANCZOS))
+                expected_detail = stack.enter_context(raw.resize(study_detail.size, Image.Resampling.BICUBIC, box=crop))
+                self.assertEqual(study.tobytes(), expected_page.tobytes())
+                self.assertEqual(study_detail.tobytes(), expected_detail.tobytes())
+            selected = bitmap_preview(source, 2, 'source', 300, False, (1, 1))
+            self.assertEqual(selected[2][2:], (1, 1))
+            self.assertGreater(selected[1][0], selected[1][1])
+            self.assertEqual(filehash(source), source_hash)
+            with self.assertRaisesRegex(ValueError, 'Choose a page from 1 to 2'):
+                bitmap_preview(source, 3, 'letter', 300, False)
+
+    def test_bitmap_window_renders_with_edited_settings_and_clears_with_selection(self):
+        import tkinter as tk
+        from tkinter import ttk
+        from unittest.mock import patch
+        from bitmap_preview import start_bitmap_preview
+        from viewing_copy_gui import PROFILE_LABELS, main
+
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
+            source = Path(folder) / 'rotated ink.pdf'
+            make_preview_pdf(source)
+            other = Path(folder) / 'another page.pdf'
+            make_pdf(other)
+            processes = []
+
+            def start(request):
+                process, results = start_bitmap_preview(request)
+                processes.append(process)
+                return process, results
+
+            def exercise(root):
+                def descendants(widget):
+                    for child in widget.winfo_children():
+                        yield child
+                        yield from descendants(child)
+
+                def wait_for(ready):
+                    deadline = time.monotonic() + 10
+                    while not ready() and time.monotonic() < deadline:
+                        root.update()
+                        time.sleep(.01)
+                    self.assertTrue(ready())
+
+                widgets = tuple(descendants(root))
+                buttons = {str(widget['text']): widget for widget in widgets if isinstance(widget, ttk.Button)}
+                profile = next(widget for widget in widgets if isinstance(widget, ttk.Combobox)
+                               and PROFILE_LABELS['bitmap'] in widget['values'])
+                dpi = next(widget for widget in widgets if isinstance(widget, ttk.Combobox)
+                           and '450' in widget['values'])
+                preview = buttons['Preview quality…']
+                try:
+                    wait_for(lambda: buttons['Choose files…'].instate(['!disabled']))
+                    profile.set(PROFILE_LABELS['bitmap'])
+                    wait_for(lambda: preview.instate(['!disabled']))
+                    preview.invoke()
+                    dialog = next(child for child in root.winfo_children() if isinstance(child, tk.Toplevel))
+                    canvases = [child for child in descendants(dialog) if isinstance(child, tk.Canvas)]
+                    ticks = []
+                    root.after(5, lambda: ticks.append(True))
+                    wait_for(lambda: bool(ticks))
+                    wait_for(lambda: all(any(canvas.type(item) == 'image' for item in canvas.find_all())
+                                         for canvas in canvases))
+                    overview = canvases[0]
+                    default_crop = overview.coords(overview.find_all()[-1])
+                    overview.event_generate('<Button-1>', x=160, y=90)
+                    wait_for(lambda: all(canvas.find_all() for canvas in canvases))
+                    chosen_crop = overview.coords(overview.find_all()[-1])
+                    self.assertNotEqual(default_crop, chosen_crop)
+                    self.assertTrue(dpi.instate(['!disabled']))
+                    requests_before = len(processes)
+                    dpi.set('600')
+                    dpi.set('450')
+                    self.assertTrue(all(not canvas.find_all() for canvas in canvases))
+                    wait_for(lambda: all(canvas.find_all() for canvas in canvases))
+                    self.assertEqual(len(processes), requests_before+1)
+                    self.assertEqual(overview.coords(overview.find_all()[-1]), chosen_crop)
+                    self.assertTrue(any('450 DPI' in str(child['text']) for child in descendants(dialog)
+                                        if isinstance(child, ttk.Label)))
+                    file = next(child for child in descendants(dialog) if isinstance(child, ttk.Combobox))
+                    file.current(1)
+                    file.event_generate('<<ComboboxSelected>>')
+                    wait_for(lambda: any(str(child['text']) == 'Page 1 of 1' for child in descendants(dialog)
+                                         if isinstance(child, ttk.Label)))
+                    dpi.set('600')
+                    buttons['Clear selection'].invoke()
+                    self.assertFalse(dialog.winfo_exists())
+                    self.assertTrue(preview.instate(['disabled']))
+                    wait_for(lambda: all(not process.is_alive() for process in processes))
+                    self.assertEqual(set(Path(folder).iterdir()), {source, other})
+                finally:
+                    root.destroy()
+
+            with patch.object(tk.Tk, 'mainloop', exercise), \
+                 patch('viewing_copy_gui.dependency_diagnostics', return_value=()), \
+                 patch('bitmap_preview.start_bitmap_preview', side_effect=start), \
+                 patch('viewing_copy_gui.plan_batch') as planner:
+                main((str(source), str(other)))
+            planner.assert_not_called()
+
+
 class WindowsPathTests(unittest.TestCase):
     @unittest.skipUnless(os.name == 'nt', 'Windows path limit')
     def test_long_source_name_has_collision_safe_resumable_output(self):
@@ -213,7 +378,7 @@ class ViewingCopyGuiTests(unittest.TestCase):
                     self.assertIn('run Setup Dependencies.cmd', run.stdout)
                     self.assertEqual(run.stderr, '')
 
-    def test_release_can_inspect_pdf_without_checkout_imports(self):
+    def test_release_can_inspect_and_preview_pdf_without_checkout_imports(self):
         from tools.build_release import build
 
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
@@ -227,6 +392,7 @@ class ViewingCopyGuiTests(unittest.TestCase):
             result = subprocess.run(
                 [sys.executable, '-I', '-c',
                  'import sys; sys.path.insert(0, ".")\n'
+                 'from bitmap_preview import start_bitmap_preview\n'
                  'from viewing_copy_gui import start_inspection\n'
                  'from tools.normalize_boox import validate_direct_input\n'
                  'assert validate_direct_input(sys.argv[1]) == (1, False)\n'
@@ -237,6 +403,9 @@ class ViewingCopyGuiTests(unittest.TestCase):
                  '    kind, report = messages.recv()\n'
                  'worker.join()\n'
                  'assert kind == "inspection complete" and worker.exitcode == 0\n'
+                 'worker, result = start_bitmap_preview((sys.argv[1], 1, "letter", 300, False, None))\n'
+                 'ok, preview = result.get(timeout=15)\n'
+                 'assert ok and preview[0] == 1 and len(preview[3]) == 4 and worker.exitcode == 0\n'
                  'print(report["denominator_tracking"]["total_pages"])',
                  str(source)],
                 cwd=extracted, capture_output=True, text=True, timeout=30)
@@ -265,8 +434,8 @@ class ViewingCopyGuiTests(unittest.TestCase):
                 profile=next(child for child in combos if child.get()==PROFILE_LABELS['quick'])
                 self.assertEqual(tuple(profile['values']), tuple(PROFILE_LABELS.values()))
                 self.assertGreaterEqual(int(profile['width']), max(map(len, profile['values'])))
-                optimizer=next(child for child in combos if child is not profile)
-                worker=next(child for child in descendants(root) if isinstance(child,ttk.Spinbox))
+                optimizer=next(child for child in combos if OPTIMIZER_LABELS['adaptive'] in child['values'])
+                worker=next(child for child in optimizer.master.winfo_children() if isinstance(child,ttk.Spinbox))
                 self.assertTrue(optimizer.instate(['disabled']));self.assertTrue(worker.instate(['disabled']))
                 wait_for(lambda:profile.instate(['!disabled']))
                 profile.set(PROFILE_LABELS['thorough'])
@@ -281,6 +450,97 @@ class ViewingCopyGuiTests(unittest.TestCase):
              patch('viewing_copy_gui.dependency_diagnostics',side_effect=[(), (missing,), ()]) as setup:
             main()
         self.assertEqual([call.args[0] for call in setup.call_args_list],['quick','thorough','quick'])
+
+    def test_compact_screen_keeps_copy_settings_and_review_visible_when_details_are_closed(self):
+        import tkinter as tk
+        from tkinter import ttk
+        from unittest.mock import patch
+        from viewing_copy_gui import NOTE_WIDTH_LABELS, PAPER_LABELS, PROFILE_LABELS, main
+
+        folder = tempfile.TemporaryDirectory(dir=Path(__file__).parent)
+        self.addCleanup(folder.cleanup)
+        pdf = Path(folder.name)/'week one.pdf'
+        note = Path(folder.name)/'lecture.note'
+        note.touch()
+
+        def exercise(root):
+            def descendants(widget):
+                for child in widget.winfo_children():
+                    yield child
+                    yield from descendants(child)
+
+            def wait_for(predicate):
+                deadline = time.monotonic() + 3
+                while not predicate() and time.monotonic() < deadline:
+                    root.update()
+                    time.sleep(.01)
+                self.assertTrue(predicate())
+
+            widgets = tuple(descendants(root))
+            buttons = {str(widget['text']): widget for widget in widgets if isinstance(widget, ttk.Button)}
+            combos = [widget for widget in widgets if isinstance(widget, ttk.Combobox)]
+            profile = next(widget for widget in combos if PROFILE_LABELS['quick'] in widget['values'])
+            paper = next(widget for widget in combos if PAPER_LABELS['letter'] in widget['values'])
+            pen = next(widget for widget in combos if NOTE_WIDTH_LABELS['upstream'] in widget['values'])
+            verify = next(widget for widget in widgets if isinstance(widget, ttk.Checkbutton)
+                          and str(widget['text']).startswith('Skip verification'))
+            file_list = next(widget for widget in widgets if isinstance(widget, ttk.Treeview))
+            log = next(widget for widget in widgets if isinstance(widget, tk.Text))
+            progress = next(widget for widget in widgets if isinstance(widget, ttk.Progressbar))
+            review = buttons['Review and run…']
+            details = buttons['Show details']
+            try:
+                wait_for(lambda: review.instate(['!disabled']))
+                self.assertTrue(profile.winfo_ismapped() and verify.winfo_ismapped())
+                self.assertFalse(verify.instate(['selected']))
+                self.assertFalse(log.winfo_ismapped() or paper.winfo_ismapped() or pen.winfo_ismapped())
+                self.assertFalse(progress.winfo_ismapped())
+                self.assertEqual([file_list.item(item, 'text') for item in file_list.get_children()], [pdf.name])
+                self.assertEqual(file_list.set(file_list.get_children()[0], 'folder'), pdf.parent.name)
+
+                buttons['Choose files…'].invoke()
+                root.update_idletasks()
+                self.assertEqual([file_list.item(item, 'text') for item in file_list.get_children()],
+                                 [pdf.name, note.name])
+                self.assertTrue(pen.winfo_ismapped())
+                profile.set(PROFILE_LABELS['bitmap'])
+                wait_for(lambda: review.instate(['!disabled']))
+                self.assertTrue(paper.winfo_ismapped())
+                self.assertTrue(buttons['Preview quality…'].instate(['!disabled']))
+                self.assertTrue(verify.winfo_ismapped())
+
+                details.invoke()
+                root.update_idletasks()
+                self.assertEqual(str(details['text']), 'Hide details')
+                self.assertTrue(log.winfo_ismapped() and buttons['Check setup'].winfo_ismapped())
+                self.assertIn(str(note), log.get('1.0', 'end'))
+                details.invoke()
+                root.update_idletasks()
+                self.assertFalse(log.winfo_ismapped())
+                self.assertTrue(review.winfo_ismapped() and pen.winfo_ismapped() and paper.winfo_ismapped())
+
+                file_list.focus_force()
+                file_list.selection_set(file_list.get_children()[-1])
+                root.update()
+                file_list.event_generate('<Delete>')
+                root.update()
+                self.assertEqual([file_list.item(item, 'text') for item in file_list.get_children()], [pdf.name])
+                self.assertFalse(pen.winfo_ismapped())
+                self.assertTrue(note.exists())
+                buttons['Clear selection'].invoke()
+                root.update_idletasks()
+                self.assertFalse(file_list.get_children())
+                self.assertFalse(pen.winfo_ismapped())
+                self.assertTrue(review.instate(['disabled']))
+                self.assertTrue(buttons['Preview quality…'].instate(['disabled']))
+            finally:
+                root.destroy()
+
+        with patch.object(tk.Tk, 'mainloop', exercise), \
+             patch('viewing_copy_gui.dependency_diagnostics', return_value=()), \
+             patch('tkinter.filedialog.askopenfilenames', return_value=(str(note),)), \
+             patch('tkinter.messagebox.askyesno', side_effect=AssertionError('Unnecessary picker prompt')):
+            main((str(pdf), str(pdf)))
 
     def test_settings_remain_editable_after_selection_and_back_from_review(self):
         import tkinter as tk
@@ -309,8 +569,8 @@ class ViewingCopyGuiTests(unittest.TestCase):
                 choose, review_button, setup_button = (buttons[label] for label in ('Choose files','Review and run','Check setup'))
                 bar=next(child for child in widgets if isinstance(child,ttk.Progressbar))
                 profile,optimizer=[child for child in widgets if isinstance(child,ttk.Combobox) and (PROFILE_LABELS['quick'] in child['values'] or OPTIMIZER_LABELS['adaptive'] in child['values'])]
-                worker=next(child for child in widgets if isinstance(child,ttk.Spinbox))
-                parallel=next(child for child in widgets if isinstance(child,ttk.Checkbutton))
+                worker=next(child for child in optimizer.master.winfo_children() if isinstance(child,ttk.Spinbox))
+                parallel=next(child for child in optimizer.master.winfo_children() if isinstance(child,ttk.Checkbutton))
                 try:
                     wait_for(lambda:choose.instate(['!disabled']))
                     choose.invoke()

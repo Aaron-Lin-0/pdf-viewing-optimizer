@@ -1,11 +1,14 @@
 """Verified snapshots for supported PDF save layouts."""
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, nullcontext
 from hashlib import sha256
 from functools import partial
+from io import BytesIO
 from itertools import chain
 import logging
 import mmap
+import os
 from pathlib import Path
 import re
 import shutil
@@ -14,9 +17,10 @@ from time import monotonic
 
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
-from pypdf.generic import DictionaryObject, IndirectObject, StreamObject
+from pypdf.generic import (ArrayObject, ByteStringObject, DictionaryObject, IndirectObject,
+                           NameObject, NumberObject, StreamObject, TextStringObject)
 
-from lossless_verify import (_StrictReader, _check_file, INCREMENTAL_WARNING, MAX_OBJECTS, UnsupportedPDF,
+from lossless_verify import (_StrictReader, _check_file, INCREMENTAL_WARNING, MAX_FILE_BYTES, MAX_OBJECTS, UnsupportedPDF,
                              strict_parsing, strict_reader, verify_lossless)
 from navigation import Graph, _current_objects, _missing_layer_references, validate_input
 from pdf_runtime import _run, build_qpdf_candidate, check_qpdf, filehash, qpdf_identity, temporary_directory
@@ -51,11 +55,13 @@ class CurrentRevisionReader(_StrictReader):
 
 
 @contextmanager
-def _snapshot_reader(path, reader_class=CurrentRevisionReader):
+def _snapshot_reader(path, reader_class=CurrentRevisionReader, *, _preload=None):
     _check_file(path)
     with reader_class(path, strict=True) as reader:
         for key, value in getattr(reader, 'quick_trailer', {}).items():
             reader.trailer.setdefault(key, value)
+        if _preload is not None:
+            _preload(reader)
         validate_input(reader)
         root = reader.trailer['/Root']
         if '/AcroForm' in root and '/XFA' in root['/AcroForm']:
@@ -362,7 +368,7 @@ def open_fast_web_view_streams(path):
         yield reader
 
 
-def _inspect_qpdf(source, identity, budget, option, *, verify_warnings=None):
+def _inspect_qpdf(source, identity, budget, option, *, verify_warnings=None, raw=False):
     if identity[1] != 'qpdf version 12.4.2':
         raise UnsupportedPDF('Save-layout verification requires the bundled qpdf 12.4.2.')
     result = _run([identity[0], option, str(source)], 1800, budget, f'Save layout {option}',
@@ -371,7 +377,7 @@ def _inspect_qpdf(source, identity, budget, option, *, verify_warnings=None):
         verify_warnings(result.stderr)
     elif result.returncode or result.stderr.strip():
         raise UnsupportedPDF('Save-layout verification failed: '+(result.stderr or result.stdout)[-1500:].strip())
-    return result.stdout.splitlines()
+    return result.stdout if raw else result.stdout.splitlines()
 
 
 _LINEARIZATION_HINT = re.compile(
@@ -404,6 +410,15 @@ def _linearization_status(source, identity, budget):
 
 
 def _verify_active_index(source, reader, identity, budget):
+    native = getattr(reader, 'bitmap_index', None)
+    if (native is not None and set(reader.xref) == {0} and not reader.xref_objStm
+            and not reader.zero_offset_rows and not any(reader.xref_free_entry.get(0, {}).values())):
+        text = _inspect_qpdf(source, identity, budget, '--show-xref', raw=True)
+        if native.matches(reader.xref[0], text):
+            return {'active_objects': len(reader.xref[0]), 'agreement': True, 'rust_index': True}
+        lines = text.splitlines()
+    else:
+        lines = _inspect_qpdf(source, identity, budget, '--show-xref')
     pypdf_index = {(number, generation): ('offset', offset) for generation, entries in reader.xref.items()
                    for number, offset in entries.items() if number and offset > 0 and
                    not reader.xref_free_entry.get(generation, {}).get(number, False)}
@@ -412,7 +427,7 @@ def _verify_active_index(source, reader, identity, budget):
             raise UnsupportedPDF('The source reader found multiple active bindings for one object.')
         pypdf_index[number, 0] = ('stream', container, index)
     qpdf_index = {}
-    for line in _inspect_qpdf(source, identity, budget, '--show-xref'):
+    for line in lines:
         match = re.fullmatch(r'(\d+)/(\d+): (?:uncompressed; offset = (\d+)|compressed; stream = (\d+), index = (\d+))', line)
         if match is None:
             raise UnsupportedPDF('Unsupported active index entry.')
@@ -457,7 +472,7 @@ def normalization_source_reader(path):
 
 
 @contextmanager
-def review_source_reader(source, *, allow_fast_web_view=False, budget=None):
+def review_source_reader(source, *, allow_fast_web_view=False, budget=None, _bitmap_preload=None):
     """Open the source for review and indicate whether it needs a verified snapshot."""
     with strict_parsing():
         try:
@@ -502,7 +517,7 @@ def review_source_reader(source, *, allow_fast_web_view=False, budget=None):
         with ExitStack() as readers:
             readers.enter_context(strict_parsing())
             try:
-                reader = readers.enter_context(_snapshot_reader(source, _IndexHoleReader))
+                reader = readers.enter_context(_snapshot_reader(source, _IndexHoleReader, _preload=_bitmap_preload))
             except (UnsupportedPDF, PdfReadError) as exc:
                 if not isinstance(exc.__context__, _IndexStream):
                     raise
@@ -527,9 +542,10 @@ def review_source_reader(source, *, allow_fast_web_view=False, budget=None):
 
 
 @contextmanager
-def open_direct_input(source, budget=None):
+def open_direct_input(source, budget=None, *, _bitmap_preload=None):
     """Open the validated source and yield its preparation policy."""
-    with review_source_reader(source, allow_fast_web_view=True, budget=budget) as (reader, snapshot):
+    with review_source_reader(source, allow_fast_web_view=True, budget=budget,
+                              _bitmap_preload=_bitmap_preload) as (reader, snapshot):
         _validate_tagged_links(reader)
         if snapshot or not any(number and offset == 0 for entries in reader.xref.values()
                                for number, offset in entries.items()):
@@ -574,10 +590,12 @@ def normalize_fast_web_view_streams(source, destination, *, identity=None, budge
 
 
 def normalize_classic_incremental(source, destination, *, identity=None, budget=None, expected_source_sha256=None,
-                                  _reviewed_reader=None, _retain_snapshot_reader=None):
+                                  _reviewed_reader=None, _retain_snapshot_reader=None, _for_bitmap=False,
+                                  _snapshot_scanner=None):
     result = _normalize(source, destination, open_classic_incremental, False, identity=identity, budget=budget,
                         expected_source_sha256=expected_source_sha256, incremental=True,
-                        _reviewed_reader=_reviewed_reader, _retain_snapshot_reader=_retain_snapshot_reader)
+                        _reviewed_reader=_reviewed_reader, _retain_snapshot_reader=_retain_snapshot_reader,
+                        _for_bitmap=_for_bitmap, _snapshot_scanner=_snapshot_scanner)
     result.update(policy=CLASSIC_INCREMENTAL_POLICY, path=str(destination))
     return result
 
@@ -604,7 +622,8 @@ def normalize_classic_object_lines(source, destination, *, identity=None, budget
     return result
 
 
-def snapshot_preparation(policy, reviewed_reader=None, *, retain_snapshot_reader=None):
+def snapshot_preparation(policy, reviewed_reader=None, *, retain_snapshot_reader=None, for_bitmap=False,
+                         snapshot_scanner=None):
     """Select the proven rewrite and original reader for a reviewed save layout."""
     routes = {
         True: (normalize, None),
@@ -617,7 +636,8 @@ def snapshot_preparation(policy, reviewed_reader=None, *, retain_snapshot_reader
     }
     prepare, original_reader = routes[policy]
     if policy == CLASSIC_INCREMENTAL_POLICY:
-        prepare = partial(prepare, _reviewed_reader=reviewed_reader, _retain_snapshot_reader=retain_snapshot_reader)
+        prepare = partial(prepare, _reviewed_reader=reviewed_reader, _retain_snapshot_reader=retain_snapshot_reader,
+                          _for_bitmap=for_bitmap, _snapshot_scanner=snapshot_scanner)
     elif policy == UNREFERENCED_INDEX_HOLES_POLICY:
         prepare = partial(prepare, _reviewed_reader=reviewed_reader)
     return prepare, original_reader
@@ -644,19 +664,180 @@ def _mark_holes_free(source, candidate, holes):
             output.write(b'f')
 
 
+def _flat_bitmap_index(reader):
+    """Build a standalone last table for a private, temporary Bitmap input.
+
+    Copying the object area also keeps historical bytes. This layout is never
+    used as a deliverable or as a Direct compression candidate.
+    """
+    if (not isinstance(reader, _ClassicSaveReader) or len(reader.sections) < 2
+            or reader.missing_optional_content or reader.zero_offset_rows or reader.xref_objStm
+            or set(reader.trailer) - {'/Size', '/Root', '/Info', '/ID', '/Prev'}
+            or set(reader.xref) != {0} or not isinstance(reader.stream, BytesIO)):
+        return None
+    offsets = reader.xref[0]
+    size = reader.trailer.get('/Size')
+    if (not isinstance(size, NumberObject) or size != len(offsets) + 1
+            or size > MAX_OBJECTS or reader.bindings.get(0) != (65535, None)
+            or len(reader.bindings) != size or len(set(offsets.values())) != len(offsets)):
+        return None
+    trailer = DictionaryObject({NameObject('/Size'): size})
+    for key in ('/Root', '/Info'):
+        if key == '/Info' and key not in reader.trailer:
+            continue
+        ref = reader.trailer.get(key)
+        if not isinstance(ref, IndirectObject) or ref.generation or ref.idnum not in offsets:
+            return None
+        trailer[NameObject(key)] = ref
+    if '/ID' in reader.trailer:
+        ids = reader.trailer.get('/ID')
+        if (not isinstance(ids, ArrayObject) or len(ids) != 2 or
+                any(not isinstance(value, (ByteStringObject, TextStringObject)) or len(value) > 64
+                    for value in ids)):
+            return None
+        trailer[NameObject('/ID')] = ArrayObject([ByteStringObject(value.original_bytes) for value in ids])
+    start = reader.sections[0][0]
+    table = BytesIO()
+    table.write(f'xref\n0 {size}\n0000000000 65535 f \n'.encode('ascii'))
+    native = getattr(reader, 'bitmap_index', None)
+    rows = native.format_rows(offsets) if native is not None else None
+    for number in range(1, size):
+        offset = offsets.get(number)
+        if not offset or offset >= start or reader.bindings.get(number) != (0, offset):
+            return None
+        if rows is None:
+            table.write(f'{offset:010d} 00000 n \n'.encode('ascii'))
+    if rows is not None:
+        table.write(rows)
+    table.write(b'trailer\n')
+    trailer.write_to_stream(table)
+    table.write(f'\nstartxref\n{start}\n%%EOF\n'.encode('ascii'))
+    if start + table.tell() > MAX_FILE_BYTES:
+        return None
+    return start, table.getvalue()
+
+
+def _snapshot_syntax_workers():
+    from batch_workflow import system_resources
+    resources = system_resources()
+    # Allow for the second qpdf process and the growing candidate reader.
+    # Unknown memory availability keeps the two syntax passes sequential.
+    if resources['logical_cpu_count'] >= 4 and (resources['available_ram_bytes'] or 0) >= 4 * 1024**3:
+        return 2
+    return 1
+
+
+def _verify_flat_bitmap_snapshot(source, candidate, reader, index, identity, budget, check, retain, scanner,
+                                 *, recheck_source=None):
+    start, table = index
+    timings = {}
+    counts = {}
+
+    def timed(name, operation, *args, **kwargs):
+        then = monotonic()
+        result = operation(*args, **kwargs)
+        timings[name] = monotonic() - then
+        return result
+
+    def open_candidate(path):
+        preload = partial(scanner.preload, check=check, counts=counts) if scanner is not None else None
+        return timed('candidate_read', strict_reader, path, _preload=preload)
+
+    started = monotonic()
+    workers = _snapshot_syntax_workers() if scanner is not None else 1
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        source_syntax = pool.submit(timed, 'source_qpdf', check_qpdf, source, identity, budget)
+        with candidate.open('xb') as output, reader.stream.getbuffer() as data:
+            output.write(data[:start])
+            output.write(table)
+        check()
+        candidate_syntax = pool.submit(timed, 'candidate_qpdf', check_qpdf, candidate, identity, budget)
+        # The private candidate was written from the already reviewed reader.
+        # Hash the common prefix once, then bind each file's distinct suffix.
+        with reader.stream.getbuffer() as data:
+            expected = sha256(data[:start])
+            if recheck_source is not None:
+                original = expected.copy()
+                original.update(data[start:])
+                timed('source_recheck', recheck_source, original.hexdigest())
+            expected.update(table)
+        # Read qpdf's index before the CPU-heavy graph walk. On Windows the
+        # subprocess pipe reader otherwise competes with it for the Python GIL.
+        index_check = timed('candidate_index', _verify_active_index, candidate, reader, identity, budget)
+        before_proof = monotonic()
+        proof = verify_lossless(source, candidate, check, _source_reader=lambda _: nullcontext(reader),
+                                _candidate_reader=open_candidate, _same_index=True,
+                                _retain_verified_candidate=retain)
+        timings['graph_comparison'] = monotonic() - before_proof - timings['candidate_read']
+        source_syntax.result()
+        candidate_syntax.result()
+        snapshot_hash = expected.hexdigest()
+    timings['parallel_wall'] = monotonic() - started
+    if counts:
+        counts['syntax_workers'] = workers
+        counts['rust_index'] = index_check.get('rust_index', False)
+        counts['early_syntax'] = recheck_source is not None
+    return proof, counts, timings, snapshot_hash
+
+
+def _snapshot_hashes(source, snapshot, parallel):
+    """Read both files afresh at each boundary. Never reuse a pre-move hash."""
+    if parallel:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            other = pool.submit(filehash, snapshot)
+            return filehash(source), other.result()
+    return filehash(source), filehash(snapshot)
+
+
+def _publish_snapshot(candidate, destination, source, original_hash, snapshot_hash, temporary, budget, *, flat,
+                      parallel=False):
+    # Both paths are in the private Bitmap workspace. Windows rename is
+    # exclusive, while POSIX rename can replace an existing destination.
+    published = False
+    try:
+        if flat and os.name == 'nt':
+            try:
+                candidate.rename(destination)
+                published = True
+            except FileExistsError:
+                raise
+            except OSError:
+                # A file lock or filesystem restriction may still permit a copy.
+                pass
+        if not published:
+            with destination.open('xb') as output:
+                published = True
+                with candidate.open('rb') as incoming:
+                    shutil.copyfileobj(incoming, output)
+        if budget is not None:
+            budget.check('current-revision snapshot publication', (temporary, destination))
+        if _snapshot_hashes(source, destination, parallel) != (original_hash, snapshot_hash):
+            raise ValueError('Source or snapshot changed during publication.')
+    except BaseException:
+        if published:
+            destination.unlink()
+        raise
+
+
 def _normalize(source, destination, source_reader, require_warning, *, identity=None, budget=None,
                expected_source_sha256=None, fast_web_view=False, incremental=False, _reviewed_reader=None,
-               _retain_snapshot_reader=None):
+               _retain_snapshot_reader=None, _for_bitmap=False, _snapshot_scanner=None):
     source, destination = Path(source), Path(destination)
     if destination.exists() or destination.is_symlink():
         raise FileExistsError('Snapshot already exists.')
-    original_hash = filehash(source)
-    if expected_source_sha256 is not None and original_hash != expected_source_sha256:
-        raise ValueError('Original does not match the reviewed source hash.')
-    if _reviewed_reader is not None:
-        with _reviewed_reader.stream.getbuffer() as data:
-            if sha256(data).hexdigest() != original_hash:
-                raise ValueError('Original changed since its active index was read.')
+    reviewed_flat = (_flat_bitmap_index(_reviewed_reader)
+                     if _for_bitmap and incremental and _reviewed_reader is not None else None)
+    early = reviewed_flat is not None and _snapshot_scanner is not None and expected_source_sha256 is not None
+    if early:
+        original_hash = expected_source_sha256
+    else:
+        original_hash = filehash(source)
+        if expected_source_sha256 is not None and original_hash != expected_source_sha256:
+            raise ValueError('Original does not match the reviewed source hash.')
+        if _reviewed_reader is not None:
+            with _reviewed_reader.stream.getbuffer() as data:
+                if sha256(data).hexdigest() != original_hash:
+                    raise ValueError('Original changed since its active index was read.')
     warnings = []
     identity = identity or qpdf_identity(budget)
     hint_warnings = []
@@ -669,6 +850,14 @@ def _normalize(source, destination, source_reader, require_warning, *, identity=
     warning_sites = set()
     source_warnings = {}
     inline_opportunity = None
+
+    def recheck_source(reader_hash):
+        nonlocal index_proof
+        if reader_hash != original_hash:
+            raise ValueError('Original changed since its active index was read.')
+        if filehash(source) != original_hash:
+            raise ValueError('Original does not match the reviewed source hash.')
+        index_proof = _verify_active_index(source, _reviewed_reader, identity, budget)
 
     def record_warnings(diagnostics, stage, *, writing):
         source_warnings[stage] = _verify_layer_warnings(source, warning_sites, diagnostics, writing=writing)
@@ -688,7 +877,8 @@ def _normalize(source, destination, source_reader, require_warning, *, identity=
             pass
 
     def retain_snapshot(reader, scope):
-        if inline_opportunity is False:
+        # Bitmap consumes the verified snapshot regardless of Direct's inlining decision.
+        if _for_bitmap or inline_opportunity is False:
             _retain_snapshot_reader(reader, scope)
 
     with temporary_directory(prefix='pdf-index-', dir=destination.parent) as temporary:
@@ -706,11 +896,8 @@ def _normalize(source, destination, source_reader, require_warning, *, identity=
             pages = len(reader.pages)
             holes = getattr(reader, 'zero_offset_rows', {})
             if fast_web_view or incremental or holes or source_reader is open_classic_object_lines:
-                index_proof = _verify_active_index(source, reader, identity, budget)
-                if isinstance(reader, _ClassicSaveReader):
-                    index_proof.update(revisions=len(reader.sections),
-                                       free_entries=sum(offset is None and number != 0
-                                                        for number, (_, offset) in reader.bindings.items()))
+                if not early:
+                    index_proof = _verify_active_index(source, reader, identity, budget)
                 if source_reader is open_classic_object_lines:
                     index_proof['line_prefix_offsets'] = len(reader.line_prefixes)
                 if incremental:
@@ -720,7 +907,14 @@ def _normalize(source, destination, source_reader, require_warning, *, identity=
                 raise UnsupportedPDF('Index normalization is restricted to NeoPdf exports.')
             if require_warning and not warnings:
                 raise UnsupportedPDF('The recognized index warning is required for normalization.')
-            if holes:
+            flat_index = (_flat_bitmap_index(reader) if _for_bitmap and incremental and _reviewed_reader is None
+                          else reviewed_flat)
+            if flat_index is not None:
+                proof, scan, timings, snapshot_hash = _verify_flat_bitmap_snapshot(
+                    source, candidate, reader, flat_index, identity, budget, check,
+                    retain_snapshot if _retain_snapshot_reader else None, _snapshot_scanner,
+                    recheck_source=recheck_source if early else None)
+            elif holes:
                 check_qpdf(source, identity, budget,
                            verify_warnings=lambda stderr: _verify_hole_warnings(source, holes, stderr))
                 if len(reader.sections) > 1:
@@ -739,35 +933,39 @@ def _normalize(source, destination, source_reader, require_warning, *, identity=
                 build_qpdf_candidate(source, candidate, budget=budget, identity=identity, strict=True,
                                      verify_warnings=(lambda stderr: record_warnings(stderr, 'rewrite', writing=True))
                                      if warning_sites else None)
-            check_qpdf(candidate, identity, budget)
-            # Use the same strict graph that established the active bindings.
-            inspect = (inspect_snapshot if _reviewed_reader is not None and missing_layers and
-                       candidate.stat().st_size < source.stat().st_size else None)
-            proof = verify_lossless(source, candidate, check, _source_reader=lambda _: nullcontext(reader),
-                                    _retain_source_transport=source_reader in (open_stream_incremental, open_fast_web_view_streams),
-                                    _inspect_verified_candidate=inspect,
-                                    _retain_verified_candidate=retain_snapshot if _retain_snapshot_reader else None)
-        if filehash(source) != original_hash:
+            if index_proof is not None and isinstance(reader, _ClassicSaveReader):
+                index_proof.update(revisions=len(reader.sections),
+                                   free_entries=sum(offset is None and number != 0
+                                                    for number, (_, offset) in reader.bindings.items()))
+            if flat_index is None:
+                check_qpdf(candidate, identity, budget)
+                # Use the same strict graph that established the active bindings.
+                inspect = (inspect_snapshot if not _for_bitmap and _reviewed_reader is not None and missing_layers and
+                           candidate.stat().st_size < source.stat().st_size else None)
+                proof = verify_lossless(source, candidate, check, _source_reader=lambda _: nullcontext(reader),
+                                        _retain_source_transport=source_reader in (open_stream_incremental, open_fast_web_view_streams),
+                                        _inspect_verified_candidate=inspect,
+                                        _retain_verified_candidate=retain_snapshot if _retain_snapshot_reader else None)
+        parallel = early and scan.get('syntax_workers') == 2
+        current_hash, candidate_hash = _snapshot_hashes(source, candidate, parallel)
+        if current_hash != original_hash:
             raise ValueError('Original changed during normalization.')
-        snapshot_hash = filehash(candidate)
-        with destination.open('xb') as output:
-            try:
-                with candidate.open('rb') as incoming:
-                    shutil.copyfileobj(incoming, output)
-                output.flush()
-                if budget is not None:
-                    budget.check('current-revision snapshot publication', (temporary, destination))
-                if filehash(source) != original_hash or filehash(destination) != snapshot_hash:
-                    raise ValueError('Source or snapshot changed during publication.')
-            except BaseException:
-                output.close()
-                destination.unlink()
-                raise
+        if flat_index is None:
+            snapshot_hash = candidate_hash
+        elif candidate_hash != snapshot_hash:
+            raise ValueError('The flat Bitmap snapshot changed during verification.')
+        _publish_snapshot(candidate, destination, source, original_hash, snapshot_hash, temporary, budget,
+                          flat=flat_index is not None, parallel=parallel)
     result = {'policy': 'neopdf-index-only-1', 'source_sha256': original_hash,
             'output_sha256': snapshot_hash, 'pages': pages,
             'index_warnings': warnings, 'preservation': proof}
     if index_proof is not None:
         result['active_index'] = index_proof
+    if flat_index is not None:
+        result['snapshot_method'] = 'flat-classic-index'
+        result['snapshot_timings'] = timings
+        if scan:
+            result['snapshot_scan'] = scan
     if missing_layers:
         result['normalized_missing_OC'] = missing_layers
     if inline_opportunity is not None:
