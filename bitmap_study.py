@@ -691,7 +691,7 @@ def _verify_images(saved, records, check, workers):
 
 def optimize_bitmap(source, destination, expected_source_sha256=None, checkpoint=None,
                     time_budget_seconds=None, disk_budget_bytes=None, *, paper='letter', dpi=300, flatten_text=False,
-                    skip_verification=False, _review_evidence=None):
+                    skip_verification=True, _review_evidence=None):
     from pypdf import PdfWriter
     from pypdf.generic import (ArrayObject, DictionaryObject, NameObject, NumberObject, FloatObject,
                                DecodedStreamObject, EncodedStreamObject)

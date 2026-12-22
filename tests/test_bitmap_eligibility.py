@@ -69,7 +69,7 @@ class BitmapEligibilityTests(unittest.TestCase):
             source = root/'source.pdf'
             writer.write(source)
             self.assertEqual(preflight(source)['pages'], 2)
-            optimize_bitmap(source,root/'copy.pdf',paper='source')
+            optimize_bitmap(source,root/'copy.pdf',paper='source', skip_verification=False)
             with PdfReader(root/'copy.pdf') as saved:
                 catalog = saved.trailer['/Root']
                 self.assertEqual(catalog['/AcroForm']['/Fields'], [])
@@ -96,7 +96,7 @@ class BitmapEligibilityTests(unittest.TestCase):
                 writer.add_metadata({'/Title':'Reviewed'})
                 writer.write(root/'seed.pdf')
             source = BooxPreprocessingTests().incremental(root,seed=root/'seed.pdf')
-            job, = plan_batch([source], profile='bitmap', study_paper='a5')
+            job, = plan_batch([source], profile='bitmap', study_paper='a5', skip_verification=False)
             self.assertIn('snapshot_sha256',job._bitmap_review)
             result, = BatchController([job]).run()
             self.assertEqual(result.status,'optimized',result.error)
@@ -113,7 +113,7 @@ class BitmapEligibilityTests(unittest.TestCase):
                 else:
                     evidence['context']['settings']['paper'] = 'letter'
                 with self.subTest(change=change), patch('bitmap_study.inventory', wraps=inventory) as inspected:
-                    optimize_bitmap(source,root/(change+'.pdf'),job.source_sha256,paper='a5',_review_evidence=evidence)
+                    optimize_bitmap(source,root/(change+'.pdf'),job.source_sha256,paper='a5',_review_evidence=evidence, skip_verification=False)
                     inspected.assert_called_once()
 
 if __name__ == '__main__':

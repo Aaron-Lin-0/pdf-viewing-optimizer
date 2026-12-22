@@ -68,7 +68,9 @@ def optimize(source, destination, compact_structure=False, fast_handwriting=Fals
              inline_handwriting=False, viewing_copy=False, expected_source_sha256=None,
              checkpoint=None,time_budget_seconds=None,disk_budget_bytes=None,verification_workers=None,
              parallel_candidates=False,viewing_optimizer='adaptive',viewing_profile='thorough', study_paper='letter', study_dpi=300,
-             study_flatten_text=False, *, skip_verification=False):
+             study_flatten_text=False, *, skip_verification=None):
+    if skip_verification is None:
+        skip_verification = viewing_copy
     if viewing_profile not in {'quick','thorough','bitmap'}:raise ValueError('Unknown viewing profile.')
     if (not viewing_copy or viewing_profile != 'bitmap') and (study_paper != 'letter' or study_dpi != 300 or study_flatten_text):
         raise ValueError('Study settings require the bitmap profile.')
@@ -81,13 +83,13 @@ def optimize(source, destination, compact_structure=False, fast_handwriting=Fals
             from bitmap_study import optimize_bitmap
             return optimize_bitmap(source,destination,expected_source_sha256,checkpoint,time_budget_seconds,disk_budget_bytes,
                                    paper=study_paper,dpi=study_dpi,flatten_text=study_flatten_text,
-                                   **({'skip_verification':True} if skip_verification else {}))
+                                   skip_verification=skip_verification)
         if viewing_profile=='quick':
             if viewing_optimizer not in {'adaptive','qpdf'} or parallel_candidates or verification_workers is not None:
                 raise ValueError('Quick mode uses one adaptive transformation chain or qpdf only, without verification workers or parallel candidates.')
             from quick_lossless import optimize_quick
             return optimize_quick(source,destination,expected_source_sha256,checkpoint,time_budget_seconds,disk_budget_bytes,
-                                  optimizer=viewing_optimizer,**({'skip_verification':True} if skip_verification else {}))
+                                  optimizer=viewing_optimizer,skip_verification=skip_verification)
         if skip_verification:
             from quick_lossless import optimize_quick
             return optimize_quick(source,destination,expected_source_sha256,checkpoint,time_budget_seconds,disk_budget_bytes,
@@ -196,7 +198,7 @@ def optimize(source, destination, compact_structure=False, fast_handwriting=Fals
 
 
 def main():
-    from pdf_runtime import BITMAP_PAPERS
+    from pdf_runtime import BITMAP_PAPERS, add_verification_options
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path)
@@ -233,9 +235,12 @@ def main():
     parser.add_argument('--study-dpi', type=int, choices=(300,450,600), default=300, help='Bitmap resolution at the selected paper size.')
     parser.add_argument('--study-flatten-text', action='store_true',
                         help='Bitmap only. Rasterize visible text and discard text search, selection and OCR from the copy.')
-    parser.add_argument('--skip-verification', action='store_true',
-                        help='Save an unverified viewing copy. Thorough runs one optimization pass without benchmarks.')
+    add_verification_options(parser, default=None)
     args = parser.parse_args()
+    if args.skip_verification is None:
+        args.skip_verification = args.viewing_copy
+    elif not args.viewing_copy:
+        parser.error('Verification options require --viewing-copy.')
     suffix = '.viewing.pdf' if args.viewing_copy else ('.inlined.pdf' if args.inline_handwriting else ('.no-ocr.pdf' if args.remove_invisible_text else '.optimized.pdf'))
     created_run_folder=None
     try:
@@ -264,7 +269,7 @@ def main():
                  verification_workers=args.verification_workers,parallel_candidates=args.parallel_candidates,
                  viewing_optimizer=args.viewing_optimizer,viewing_profile=args.viewing_profile,study_paper=args.study_paper,
                  study_dpi=args.study_dpi,study_flatten_text=args.study_flatten_text,
-                 **({'skip_verification':True} if args.skip_verification else {}))
+                 skip_verification=args.skip_verification)
     except Exception as exc:
         if created_run_folder is not None:
             try:created_run_folder.rmdir()

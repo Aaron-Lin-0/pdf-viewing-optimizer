@@ -205,7 +205,7 @@ def run_process(command, directory, name, timeout=1800):
 def commands(tool, profile, source, output):
     a, b = str(source), str(output)
     if tool == 'repository':
-        flags = {'viewing-copy': ['--viewing-copy'], 'default': [], 'compact': ['--compact-structure'],
+        flags = {'viewing-copy': ['--viewing-copy', '--verify'], 'default': [], 'compact': ['--compact-structure'],
             'inline': ['--inline-handwriting'], 'inline+compact': ['--inline-handwriting', '--compact-structure'],
             'fast-handwriting': ['--fast-handwriting'],
             'fast-handwriting+compact': ['--fast-handwriting', '--compact-structure']}

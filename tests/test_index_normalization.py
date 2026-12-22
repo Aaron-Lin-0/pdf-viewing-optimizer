@@ -36,7 +36,7 @@ class IndexNormalizationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as tmp:
             source = self.fast_web_view(Path(tmp))
             original = filehash(source)
-            job, = plan_batch([source], profile='quick')
+            job, = plan_batch([source], profile='quick', skip_verification=False)
             self.assertEqual(job.status, 'ready', job.error)
             self.assertEqual(job.current_revision, FAST_WEB_VIEW_POLICY)
             self.assertIn('Fast Web View', confirmation_text([job]))
@@ -60,7 +60,7 @@ class IndexNormalizationTests(unittest.TestCase):
             self.assertEqual(filehash(source), original)
             self.assertEqual(filehash(result.output), report['output_sha256'])
             _save_job(replace(result, status='running'))
-            self.assertEqual(plan_batch([source], profile='quick')[0].status, 'optimized')
+            self.assertEqual(plan_batch([source], profile='quick', skip_verification=False)[0].status, 'optimized')
 
             proof['active_index']['agreement'] = False
             receipt.write_text(json.dumps(report), encoding='utf-8')
@@ -104,7 +104,7 @@ class IndexNormalizationTests(unittest.TestCase):
             replacement = str(int(match[1]) - 7).encode().zfill(len(match[1]))
             source.write_bytes(original[:match.start(1)] + replacement + original[match.end(1):])
             digest = filehash(source)
-            job, = plan_batch([source], profile='quick')
+            job, = plan_batch([source], profile='quick', skip_verification=False)
             self.assertEqual(job.status, 'ready', job.error)
             self.assertEqual(job.current_revision, FAST_WEB_VIEW_STREAM_POLICY)
             self.assertIn('Fast Web View', confirmation_text([job]))
@@ -186,11 +186,11 @@ class IndexNormalizationTests(unittest.TestCase):
             root = Path(tmp)
             source = BooxPreprocessingTests().incremental(root, 'Another exporter')
             digest = filehash(source)
-            job, = plan_batch([source], profile='quick')
+            job, = plan_batch([source], profile='quick', skip_verification=False)
             self.assertEqual(job.status, 'ready', job.error)
             self.assertEqual(job.current_revision, CLASSIC_INCREMENTAL_POLICY)
             self.assertIn('snapshot of the current revision', confirmation_text([job]))
-            self.assertEqual(plan_batch([source], optimizer='qpdf', profile='quick')[0].status, 'rejected')
+            self.assertEqual(plan_batch([source], optimizer='qpdf', profile='quick', skip_verification=False)[0].status, 'rejected')
             self.assertFalse(job.output.exists())
 
             result, = BatchController([job]).run()
@@ -207,7 +207,7 @@ class IndexNormalizationTests(unittest.TestCase):
             self.assertEqual(filehash(source), digest)
             self.assertEqual(filehash(result.output), report['output_sha256'])
             _save_job(replace(result,status='running'))
-            self.assertEqual(plan_batch([source], profile='quick')[0].status, 'optimized')
+            self.assertEqual(plan_batch([source], profile='quick', skip_verification=False)[0].status, 'optimized')
 
             report.pop('source_preparation')
             report_path.write_text(json.dumps(report), encoding='utf-8')
@@ -293,7 +293,7 @@ class IndexNormalizationTests(unittest.TestCase):
                                          NameObject(key): IndirectObject(99, 0, writer)})
                 writer.root_object[NameObject('/StructTreeRoot')] = writer._add_object(tree)
                 writer.write(source)
-                job, = plan_batch([source], profile='quick')
+                job, = plan_batch([source], profile='quick', skip_verification=False)
                 self.assertEqual(job.status, 'rejected')
                 self.assertIn('missing a structure-tree object', job.error)
                 self.assertIsNone(job.output)
@@ -349,7 +349,7 @@ class IndexNormalizationTests(unittest.TestCase):
             self.assertTrue(proof['preservation']['complete'])
             differences = [(a, b) for a, b in zip(source.read_bytes(), snapshot.read_bytes(), strict=True) if a != b]
             self.assertEqual(differences, [(ord('n'), ord('f'))])
-            job, = plan_batch([source], profile='quick')
+            job, = plan_batch([source], profile='quick', skip_verification=False)
             self.assertEqual(job.status, 'ready', job.error)
             self.assertEqual(job.current_revision, UNREFERENCED_INDEX_HOLES_POLICY)
             self.assertIn('cross-reference table', confirmation_text([job]))
@@ -361,7 +361,7 @@ class IndexNormalizationTests(unittest.TestCase):
             self.assertEqual(filehash(source), original)
             self.assertEqual(filehash(result.output), report['output_sha256'])
             _save_job(replace(result, status='running'))
-            self.assertEqual(plan_batch([source], profile='quick')[0].status, 'optimized')
+            self.assertEqual(plan_batch([source], profile='quick', skip_verification=False)[0].status, 'optimized')
             report['source_preparation'].pop('unreferenced_index_holes')
             result.output.with_suffix('.json').write_text(json.dumps(report), encoding='utf-8')
             with self.assertRaisesRegex(RuntimeError, 'verified current-revision preparation'):
@@ -379,7 +379,7 @@ class IndexNormalizationTests(unittest.TestCase):
                                ('alternate definition', 'alternate object definition')):
             with self.subTest(defect=defect), tempfile.TemporaryDirectory() as tmp:
                 source = self.index_hole_fixture(Path(tmp), defect)
-                job, = plan_batch([source], profile='quick')
+                job, = plan_batch([source], profile='quick', skip_verification=False)
                 self.assertEqual(job.status, 'rejected')
                 self.assertIn(reason, job.error)
                 self.assertIsNone(job.output)
@@ -398,7 +398,7 @@ class IndexNormalizationTests(unittest.TestCase):
                 next_folder.mkdir()
                 source = BooxPreprocessingTests().incremental(next_folder, 'Latest revision', seed=first_save)
                 original = filehash(source)
-                job, = plan_batch([source], profile='quick')
+                job, = plan_batch([source], profile='quick', skip_verification=False)
                 if defect:
                     self.assertEqual(job.status, 'rejected')
                     self.assertIn('alternate object definition', job.error)
@@ -438,11 +438,11 @@ class IndexNormalizationTests(unittest.TestCase):
             for path, prefix in ((source, 1), (ambiguous, 2)):
                 patched = table[:row.start(1)] + f'{offset - prefix:010d}'.encode() + table[row.end(1):]
                 path.write_bytes(data[:start] + patched)
-            rejected, = plan_batch([ambiguous], profile='quick')
+            rejected, = plan_batch([ambiguous], profile='quick', skip_verification=False)
             self.assertEqual(rejected.status, 'rejected')
             self.assertIsNone(rejected.output)
             original = filehash(source)
-            job, = plan_batch([source], profile='quick')
+            job, = plan_batch([source], profile='quick', skip_verification=False)
             self.assertEqual(job.status, 'ready', job.error)
             self.assertEqual(job.current_revision, CLASSIC_OBJECT_LINE_POLICY)
             result, = BatchController([job]).run()
@@ -561,7 +561,7 @@ class IndexNormalizationTests(unittest.TestCase):
                               patch.object(VerificationSession, 'compare', check_reader_lifetime),
                               redirect_stdout(stdout)):
                             optimize_quick(source, viewing, expected_source_sha256=original_hash,
-                                           _reuse_snapshot_readers=reuse)
+                                           _reuse_snapshot_readers=reuse, skip_verification=False)
                         report = json.loads(viewing.with_suffix('.json').read_text(encoding='utf-8'))
                         self.assertEqual(report['status'], 'optimized', report.get('reason'))
                         self.assertEqual(report['acceptance_context'].get('snapshot_readers_reused', False), reuse)
@@ -590,7 +590,7 @@ class IndexNormalizationTests(unittest.TestCase):
 
                 changed = root/'changed-reader.pdf'
                 with patch('tools.normalize_boox.normalize_classic_incremental', change_retained_bytes):
-                    optimize_quick(source, changed, expected_source_sha256=original_hash, _reuse_snapshot_readers=True)
+                    optimize_quick(source, changed, expected_source_sha256=original_hash, _reuse_snapshot_readers=True, skip_verification=False)
                 report = json.loads(changed.with_suffix('.json').read_text(encoding='utf-8'))
                 self.assertEqual(report['status'], 'no improvement')
                 self.assertIn('Retained snapshot reader does not match', report['reason'])
@@ -619,7 +619,7 @@ class IndexNormalizationTests(unittest.TestCase):
             writer._add_object(TextStringObject('obsolete editor recovery data '*3000))
             writer.write(seed)
             source = BooxPreprocessingTests().incremental(root, 'Another exporter', seed=seed)
-            optimize_quick(source, viewing, _reuse_snapshot_readers=True)
+            optimize_quick(source, viewing, _reuse_snapshot_readers=True, skip_verification=False)
             report = json.loads(viewing.with_suffix('.json').read_text(encoding='utf-8'))
             self.assertEqual(report['status'], 'optimized', report.get('reason'))
             self.assertNotIn('snapshot_readers_reused', report['acceptance_context'])
@@ -637,7 +637,7 @@ class IndexNormalizationTests(unittest.TestCase):
             output = root/'out.pdf'
             with patch('tools.normalize_boox.check_qpdf', side_effect=ValueError('qpdf reported unfamiliar warnings')), \
                  patch('quick_lossless.direct_candidate') as transform:
-                optimize_quick(source, output)
+                optimize_quick(source, output, skip_verification=False)
             transform.assert_not_called()
             self.assertFalse(output.exists())
             report = json.loads(output.with_suffix('.json').read_text(encoding='utf-8'))

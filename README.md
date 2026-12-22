@@ -1,6 +1,6 @@
 # PDF viewing optimizer
 
-Create a separate PDF viewing copy while preserving handwriting geometry, search text, bookmarks and other navigation. The default Windows workflow keeps useful transformations without exhaustive optimizer comparisons or speed benchmarks, and publishes only after preservation checks pass. Thorough mode also compares rendering cost.
+Create a separate PDF viewing copy. **Output verification is off by default** for Direct, Thorough, Bitmap and BOOX note conversion. Compare the saved copy with the original before using it. Clear **Skip verification** in the app or pass `--verify` on the command line to check the output. Thorough compares rendering speed only with verification enabled.
 
 Supports vector, bitmap/scanned and mixed PDFs. BOOX handwriting has dedicated optimizations; unfamiliar drawing structures receive conservative storage optimizations. Smaller files are not necessarily faster to render.
 
@@ -17,7 +17,7 @@ Original files and existing output/report files are never overwritten. No person
 | Mode | When to choose it |
 | --- | --- |
 | **Direct lossless cleanup** | Default. Try to make a smaller copy while keeping searchable text and sharp handwriting. |
-| **Thorough optimization (compare viewing speed)** | Spend longer comparing how quickly copies draw. Requires Firefox or Zen. |
+| **Thorough optimization (compare viewing speed)** | Runs once by default. Enable verification to compare rendering speed using Firefox or Zen. |
 | **Bitmap study copy (pages as images)** | Experimental reading copy for supported notes. Start with US Letter at 300 DPI. Zoom and print detail are limited, and the copy can be larger. |
 
 ## Experimental bitmap study copies
@@ -140,18 +140,19 @@ Choose **Thorough optimization (compare viewing speed)** for candidate compariso
 benchmarks and visual/browser acceptance. Its **Optimizer** selector supports the
 adaptive pipeline, qpdf or PyMuPDF, all under the original thorough gates. Use **Stop
 after current** to keep the active result and skip the queue.
-Select **Skip verification (save an unverified PDF)** for a quick copy in any GUI
+**Skip verification (save an unverified PDF)** starts selected in every GUI
 mode. In Thorough, the selected optimizer runs once without candidate comparisons
 or benchmarks. Direct and Bitmap omit optional packing where the selected engine
 does not require it. BOOX conversion keeps its input checks and skips verification
 in the optional Direct pass. Copies and reports are marked unverified. Open the
 copy and compare it with the original before use.
 Each run normally keeps its copy, reports and checkpoint together in an adjacent
-`NAME.optimized-YYYY-MM-DD[-N]` folder. If Windows path limits require shorter
+`NAME.unverified-YYYY-MM-DD[-N]` folder. If Windows path limits require shorter
 names, the copy, reports and checkpoint share a compact name beside the source.
 Review flags paths that still need a shorter source folder. A failed or unchanged
 file does not stop the remaining files.
-Thorough interrupted jobs resume only exact completed candidate-generation, preservation and
+With verification enabled, PDF output names use `optimized` instead.
+Verified Thorough jobs resume only exact completed candidate-generation, preservation and
 timing stages from the run folder's `.checkpoint` directory. Final browser acceptance
 and publication always run again. Quick interrupted jobs restart their single pass;
 completed results are recovered only after report, context and hash validation.
@@ -201,7 +202,10 @@ For the command line:
 .\.venv\Scripts\python.exe optimize_pdf.py 'notes.pdf' --viewing-copy
 ```
 
-When viewing-copy mode is enabled, the CLI and Python API default to Thorough.
+The CLI and Python API default to the Thorough profile with verification off.
+Use `--verify` with `optimize_pdf.py --viewing-copy` or `note_to_pdf.py` to enable
+output checks. Python callers can pass `skip_verification=False`. The explicit
+`--skip-verification` flag still works. Legacy modes keep their existing checks.
 To select Direct:
 
 ```powershell
@@ -229,12 +233,12 @@ incremental histories. Its input/output
 limit is 512 MiB, with bounded object/decoder work. Both lanes retain originals
 and produce reports only when preservation is unresolved or no smaller copy results.
 
-The default run folder is `notes.optimized-YYYY-MM-DD`, containing
-`notes.optimized.pdf`, `.md`/`.json` reports and the checkpoint. A same-day repeat
+The default run folder is `notes.unverified-YYYY-MM-DD`, containing
+`notes.unverified.pdf`, `.md`/`.json` reports and the checkpoint. A same-day repeat
 uses `-2`, `-3`, and so on without overwriting. You can provide an explicit output
 path as the second argument to retain caller-controlled placement. If no candidate
 qualifies, the run folder contains the reports and checkpoint but no replacement PDF.
-CLI callers may set `--verification-workers N`, `--parallel-candidates`,
+With `--verify`, CLI callers may set `--verification-workers N`, `--parallel-candidates`,
 `--time-budget-seconds`, `--disk-budget-bytes`, and a same-folder
 `--checkpoint` directory. Omitting the budget options retains the existing unlimited
 single-file behavior.
@@ -277,7 +281,7 @@ and Python callers that omit the constraint keep their current behavior.
 Checkpoint entries bind the source, candidate bytes, maintained code, tool and
 renderer versions, and stage context. Incomplete or corrupt entries are ignored.
 
-## Thorough viewing-copy verification
+## Thorough viewing-copy verification with `--verify`
 
 Viewing-copy candidates are checked against raw navigation structures and drawing/resource signatures, then rendered at 144 DPI in PDFium. Source signatures and lossless source renders are reused within the invocation; page comparisons use the selected spawned workers and remain fail-closed. Final candidates also undergo all-page PDF.js comparison with persistent verification-only workers, high-resolution and print samples, and browser interaction checks. All verification workers stop before fresh sequential benchmarks, browser checks, and publication. Exact transformations require identical tested pixels. Edge-changing transformations must preserve geometry and meet a strict one-pixel edge-band limit. The legacy modes have the different checks described above and in the mode reference.
 

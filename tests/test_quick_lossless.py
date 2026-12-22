@@ -21,7 +21,7 @@ from quick_lossless import optimize_quick as optimize_direct
 
 def optimize_quick(*args,**kwargs):
     # Keep the original strict compression lane covered independently.
-    return optimize_direct(*args,optimizer='qpdf',**kwargs)
+    return optimize_direct(*args,optimizer='qpdf',skip_verification=False,**kwargs)
 
 
 def rich_fixture(path):
@@ -268,7 +268,7 @@ class QuickLosslessTests(unittest.TestCase):
     def test_quick_success_does_not_import_renderer_dependencies(self):
         command=[sys.executable,'-B','-c',
             'import sys; sys.modules["PIL"]=None; from optimize_pdf import optimize; '
-            'optimize(sys.argv[1],sys.argv[2],viewing_copy=True,viewing_profile="quick",viewing_optimizer="qpdf"); '
+            'optimize(sys.argv[1],sys.argv[2],viewing_copy=True,skip_verification=False,viewing_profile="quick",viewing_optimizer="qpdf"); '
             'assert not any(x in sys.modules for x in ("viewing_copy","pypdfium2","pymupdf","browser_check"))',
             str(self.source),str(self.output)]
         result=subprocess.run(command,capture_output=True,text=True)
@@ -331,7 +331,7 @@ class QuickLosslessTests(unittest.TestCase):
             with self.subTest(options=options),self.assertRaisesRegex(ValueError,'Quick mode'):
                 optimize(self.source,self.output,viewing_copy=True,viewing_profile='quick',**options)
         with patch('viewing_copy.optimize_viewing',return_value=(1,1)) as thorough:
-            optimize(self.source,self.output,viewing_copy=True)
+            optimize(self.source,self.output,viewing_copy=True,skip_verification=False)
             thorough.assert_called_once()
 
 
@@ -367,7 +367,7 @@ class DirectOptimizationTests(unittest.TestCase):
              patch('viewing_copy.benchmarks',side_effect=AssertionError('benchmark ran')),\
              patch('viewing_copy.choose_candidate',side_effect=AssertionError('candidate tournament ran')),\
              patch('viewing_copy.benchmark_worker',side_effect=AssertionError('render benchmark ran')):
-            optimize_direct(self.source,self.output)
+            optimize_direct(self.source,self.output, skip_verification=False)
         report=json.loads(self.output.with_suffix('.json').read_text())
         self.assertEqual(report['status'],'optimized');self.assertEqual(report['optimizer'],'adaptive')
         self.assertGreater(report['transformations']['inlined_form_calls'],0)
@@ -392,7 +392,7 @@ class DirectOptimizationTests(unittest.TestCase):
         writer._add_object(TextStringObject('obsolete editor recovery data '*3000))
         writer.write(self.source)
 
-        optimize_direct(self.source, self.output)
+        optimize_direct(self.source, self.output, skip_verification=False)
         report = json.loads(self.output.with_suffix('.json').read_text())
         self.assertEqual(report['status'], 'optimized')
         self.assertEqual(report['transformations']['inlined_form_calls'], 2)
@@ -401,7 +401,7 @@ class DirectOptimizationTests(unittest.TestCase):
 
     def test_no_inline_opportunity_keeps_deduplication_and_cleanup(self):
         rich_fixture(self.source)
-        optimize_direct(self.source,self.output)
+        optimize_direct(self.source,self.output, skip_verification=False)
         report=json.loads(self.output.with_suffix('.json').read_text())
         self.assertEqual(report['status'],'optimized')
         self.assertEqual(report['transformations']['inlined_form_calls'],0)
@@ -424,10 +424,10 @@ class DirectOptimizationTests(unittest.TestCase):
                 f'Object count {len(writer._objects)} exceeds defined trailer size {source_size}')
 
         with patch.object(PdfWriter,'clone_reader_document_root',extra_allocations):
-            optimize_direct(self.source,self.output)
+            optimize_direct(self.source,self.output, skip_verification=False)
             rejected=self.root/'rejected.pdf'
             with patch('tools.normalize_boox._verify_active_index',side_effect=UnsupportedPDF('Index disagreement')):
-                optimize_direct(self.source,rejected)
+                optimize_direct(self.source,rejected, skip_verification=False)
         accepted=json.loads(self.output.with_suffix('.json').read_text())
         proof=accepted['transformations']['writer_allocation_proof']
         self.assertEqual(proof['input_sha256'],original_hash)
@@ -459,7 +459,7 @@ class DirectOptimizationTests(unittest.TestCase):
                 writer.write(stream)
 
         original = source.read_bytes()
-        optimize_direct(source,self.output)
+        optimize_direct(source,self.output, skip_verification=False)
         report = json.loads(self.output.with_suffix('.json').read_text())
         self.assertEqual(report['status'],'optimized',report.get('reason'))
         self.assertEqual(source.read_bytes(),original)
@@ -481,9 +481,9 @@ class DirectOptimizationTests(unittest.TestCase):
         from test_inline_handwriting import fixture
 
         def run():
-            job, = plan_batch([self.source], profile='quick')
+            job, = plan_batch([self.source], profile='quick', skip_verification=False)
             job.output.parent.mkdir()
-            optimize_direct(job.source, job.output, expected_source_sha256=job.source_sha256)
+            optimize_direct(job.source, job.output, expected_source_sha256=job.source_sha256, skip_verification=False)
             report_path = job.output.with_suffix('.json')
             report = json.loads(report_path.read_text(encoding='utf-8'))
             self.assertEqual(report['status'], 'optimized', report.get('reason'))
@@ -514,7 +514,7 @@ class DirectOptimizationTests(unittest.TestCase):
 
     def test_unexpected_inlining_error_is_not_treated_as_ineligible(self):
         with patch('handwriting.inline_handwriting',side_effect=ValueError('unexpected transform error')):
-            optimize_direct(self.source,self.output)
+            optimize_direct(self.source,self.output, skip_verification=False)
         self.assertFalse(self.output.exists())
         report=json.loads(self.output.with_suffix('.json').read_text())
         self.assertEqual(report['classification'],'verification failed')
@@ -522,14 +522,14 @@ class DirectOptimizationTests(unittest.TestCase):
 
     def test_failed_packing_keeps_the_verified_transformed_copy(self):
         with patch('quick_lossless.build_qpdf_candidate',side_effect=ValueError('packing unavailable')):
-            optimize_direct(self.source,self.output)
+            optimize_direct(self.source,self.output, skip_verification=False)
         report=json.loads(self.output.with_suffix('.json').read_text())
         self.assertEqual(report['status'],'optimized');self.assertIn('packing unavailable',report['packing_skipped'])
         self.assertTrue(report['verification']['complete'])
 
     def test_preservation_failure_does_not_publish(self):
         with patch('viewing_copy.verify_candidate',side_effect=ValueError('a stroke changed')):
-            optimize_direct(self.source,self.output)
+            optimize_direct(self.source,self.output, skip_verification=False)
         self.assertFalse(self.output.exists())
         self.assertEqual(json.loads(self.output.with_suffix('.json').read_text())['classification'],'verification failed')
 
@@ -537,7 +537,7 @@ class DirectOptimizationTests(unittest.TestCase):
         from pdf_runtime import RunBudget
         def already_elapsed(*args,**kwargs):
             budget=RunBudget(*args,**kwargs);budget.started-=31;return budget
-        with patch('quick_lossless.RunBudget',side_effect=already_elapsed):optimize_direct(self.source,self.output)
+        with patch('quick_lossless.RunBudget',side_effect=already_elapsed):optimize_direct(self.source,self.output, skip_verification=False)
         report=json.loads(self.output.with_suffix('.json').read_text())
         self.assertEqual(report['status'],'optimized');self.assertGreater(report['total_elapsed_seconds'],30)
 

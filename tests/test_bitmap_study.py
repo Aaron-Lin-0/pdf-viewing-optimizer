@@ -45,7 +45,7 @@ class BitmapStudyTests(unittest.TestCase):
         from batch_workflow import Job, validate_result
         from pdf_runtime import filehash
         before = filehash(self.source)
-        optimize_bitmap(self.source, self.output, paper='source')
+        optimize_bitmap(self.source, self.output, paper='source', skip_verification=False)
         report = json.loads(self.output.with_suffix('.json').read_text())
         self.assertEqual(report['pages'][0]['pixels'], [300, 400])
         self.assertTrue(report['verification']['complete'])
@@ -60,7 +60,7 @@ class BitmapStudyTests(unittest.TestCase):
             self.assertEqual(reader.attachments['control.txt'], [b'attachment data'])
             self.assertEqual(reader.outline[0].title, 'Page one')
             self.assertEqual(reader.page_labels, ['Study 1'])
-        job = Job(self.source, self.output, before, 'ready', profile='bitmap', study_paper='source')
+        job = Job(self.source, self.output, before, 'ready', profile='bitmap', study_paper='source', skip_verification=False)
         self.assertEqual(validate_result(job)[0], 'optimized')
         from dataclasses import replace
         with self.assertRaisesRegex(RuntimeError, 'settings'):
@@ -72,7 +72,7 @@ class BitmapStudyTests(unittest.TestCase):
             for width in (72, 90, 108):
                 writer.add_blank_page(width, 96)
             writer.write(self.source)
-        optimize_bitmap(self.source, self.output, paper='source')
+        optimize_bitmap(self.source, self.output, paper='source', skip_verification=False)
         report = json.loads(self.output.with_suffix('.json').read_text())
         self.assertEqual(report['image_verification_workers'], 1)
         records = report['pages']
@@ -106,7 +106,7 @@ class BitmapStudyTests(unittest.TestCase):
 
     def test_rotated_letter_fit(self):
         self.fixture(rotate=True)
-        optimize_bitmap(self.source, self.output)
+        optimize_bitmap(self.source, self.output, skip_verification=False)
         report = json.loads(self.output.with_suffix('.json').read_text())
         self.assertEqual(report['pages'][0]['pixels'], [2550, 1913])
         with PdfReader(self.output) as reader:
@@ -120,7 +120,7 @@ class BitmapStudyTests(unittest.TestCase):
             page[NameObject('/UserUnit')] = NumberObject(2)
             page.rotate(90)
             writer.write(self.source)
-        optimize_bitmap(self.source, self.output, paper='source')
+        optimize_bitmap(self.source, self.output, paper='source', skip_verification=False)
         report = json.loads(self.output.with_suffix('.json').read_text())
         self.assertEqual(report['pages'][0]['pixels'], [800, 602])
         with PdfReader(self.output) as reader:
@@ -141,7 +141,7 @@ class BitmapStudyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'bookmark actions'):
             preflight(self.source)
         with self.assertRaisesRegex(ValueError, 'bookmark actions'):
-            optimize_bitmap(self.source, self.output)
+            optimize_bitmap(self.source, self.output, skip_verification=False)
         self.assertFalse(self.output.exists())
 
     def test_encryption_and_signature_fields_fail_preflight_and_publication(self):
@@ -158,7 +158,7 @@ class BitmapStudyTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, protected):
                     preflight(self.source)
                 with self.assertRaises(ValueError):
-                    optimize_bitmap(self.source, self.output)
+                    optimize_bitmap(self.source, self.output, skip_verification=False)
                 self.assertFalse(any(self.output.with_suffix(suffix).exists() for suffix in ('.pdf', '.json', '.md')))
 
     def test_search_and_annotations_declined(self):
@@ -219,7 +219,7 @@ class BitmapStudyTests(unittest.TestCase):
 
         self.handwriting_fixture()
         self.assertEqual(preflight(self.source)['page_ink_counts'], [1, 1])
-        optimize_bitmap(self.source, self.output, paper='source')
+        optimize_bitmap(self.source, self.output, paper='source', skip_verification=False)
         report = json.loads(self.output.with_suffix('.json').read_text(encoding='utf-8'))
         self.assertEqual(report['ink_annotations_flattened'], 2)
         with pdfium.PdfDocument(self.source) as original, PdfReader(self.output) as saved:
@@ -244,7 +244,7 @@ class BitmapStudyTests(unittest.TestCase):
         from tools.normalize_boox import CLASSIC_INCREMENTAL_POLICY
         self.handwriting_fixture(missing_layer=True)
         incremental = BooxPreprocessingTests().incremental(self.root, seed=self.source)
-        job, = plan_batch([incremental], profile='bitmap', study_paper='a5')
+        job, = plan_batch([incremental], profile='bitmap', study_paper='a5', skip_verification=False)
         self.assertEqual(job.status, 'ready', job.error)
         self.assertEqual(job.current_revision, CLASSIC_INCREMENTAL_POLICY)
         result, = BatchController([job]).run()
@@ -266,9 +266,9 @@ class BitmapStudyTests(unittest.TestCase):
         original = filehash(source)
         reference = self.root/'reference.pdf'
         with patch('tools.normalize_boox._flat_bitmap_index', return_value=None):
-            optimize_bitmap(source, reference, paper='source')
+            optimize_bitmap(source, reference, paper='source', skip_verification=False)
         with patch('tools.normalize_boox.build_qpdf_candidate', side_effect=AssertionError('Unexpected rewrite')):
-            optimize_bitmap(source, self.output, paper='source')
+            optimize_bitmap(source, self.output, paper='source', skip_verification=False)
         report = json.loads(self.output.with_suffix('.json').read_text(encoding='utf-8'))
         previous = json.loads(reference.with_suffix('.json').read_text(encoding='utf-8'))
         proof = report['source_preparation']
@@ -421,7 +421,7 @@ class BitmapStudyTests(unittest.TestCase):
 
         with patch('tools.normalize_boox.verify_lossless', change_orphan):
             with self.assertRaisesRegex(PreservationMismatch, 'unreferenced'):
-                optimize_bitmap(source, self.output, paper='source')
+                optimize_bitmap(source, self.output, paper='source', skip_verification=False)
         self.assertFalse(self.output.exists())
 
     def test_retained_snapshot_is_bound_to_prepared_bytes_and_closed_on_failure(self):
@@ -456,7 +456,7 @@ class BitmapStudyTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     preflight(self.source)
                 with self.assertRaisesRegex(ValueError, message):
-                    optimize_bitmap(self.source, self.output)
+                    optimize_bitmap(self.source, self.output, skip_verification=False)
                 self.assertFalse(self.output.exists())
 
     def test_selected_iso_paper_size_reaches_output_and_batch_report(self):
@@ -464,12 +464,12 @@ class BitmapStudyTests(unittest.TestCase):
         self.fixture(rotate=True)
         for paper in ('a3', 'a4', 'a5', 'a6', 'b5', 'legal', 'tabloid'):
             self.assertIn(paper, PAPER_LABELS)
-            self.assertEqual(plan_batch([self.source], profile='bitmap', study_paper=paper)[0].status, 'ready')
+            self.assertEqual(plan_batch([self.source], profile='bitmap', study_paper=paper, skip_verification=False)[0].status, 'ready')
         checked = []
         plan_batch([self.source], profile='bitmap', study_paper='a5',
-                   page_progress=lambda path, done, total: checked.append((path, done, total)))
+                   page_progress=lambda path, done, total: checked.append((path, done, total)), skip_verification=False)
         self.assertEqual(checked, [(self.source.resolve(), 1, 1)])
-        optimize_bitmap(self.source, self.output, paper='a5')
+        optimize_bitmap(self.source, self.output, paper='a5', skip_verification=False)
         with PdfReader(self.output) as reader:
             page = reader.pages[0]
             self.assertAlmostEqual(float(page.mediabox.width) * 25.4 / 72, 148.0, places=3)
@@ -493,10 +493,10 @@ class BitmapStudyTests(unittest.TestCase):
             writer.write(base)
         incremental = BooxPreprocessingTests().incremental(self.root, seed=base)
         digest = filehash(incremental)
-        unchecked, = plan_batch([incremental], profile='bitmap', study_paper='source')
+        unchecked, = plan_batch([incremental], profile='bitmap', study_paper='source', skip_verification=False)
         self.assertEqual(unchecked.status, 'rejected')
         self.assertIn('Enable Flatten text', unchecked.error)
-        job, = plan_batch([incremental], profile='bitmap', study_paper='source', study_flatten_text=True)
+        job, = plan_batch([incremental], profile='bitmap', study_paper='source', study_flatten_text=True, skip_verification=False)
         self.assertEqual(job.status, 'ready', job.error)
         self.assertTrue(job.current_revision)
         review = confirmation_text([job])
@@ -533,7 +533,7 @@ class BitmapStudyTests(unittest.TestCase):
             writer.add_outline_item('Section', 1, parent=parent)
             writer.write(self.source)
             self.assertEqual(preflight(self.source)['bookmarks'], 2)
-            optimize_bitmap(self.source, self.output, paper='source')
+            optimize_bitmap(self.source, self.output, paper='source', skip_verification=False)
             with PdfReader(self.output) as saved:
                 self.assertEqual(saved.get_destination_page_number(saved.outline[1][0]), 1)
             writer.add_outline_item('Position', 1, parent=parent, fit=Fit.xyz(left=10))
@@ -554,11 +554,11 @@ class BitmapStudyTests(unittest.TestCase):
     def test_collision_and_failed_publication(self):
         self.fixture()
         self.output.with_suffix('.md').write_text('existing')
-        with self.assertRaises(FileExistsError): optimize_bitmap(self.source, self.output)
+        with self.assertRaises(FileExistsError): optimize_bitmap(self.source, self.output, skip_verification=False)
         self.assertEqual(self.output.with_suffix('.md').read_text(), 'existing')
         self.output.with_suffix('.md').unlink()
         with patch('bitmap_study.shutil.copyfileobj', side_effect=OSError('interrupted')):
-            with self.assertRaises(OSError): optimize_bitmap(self.source, self.output, paper='source')
+            with self.assertRaises(OSError): optimize_bitmap(self.source, self.output, paper='source', skip_verification=False)
         self.assertFalse(self.output.exists())
         self.assertFalse(self.output.with_suffix('.json').exists())
 
@@ -609,7 +609,7 @@ class BitmapStudyTests(unittest.TestCase):
                 writer.add_blank_page(72, 72)
             writer.write(self.source)
         with patch('bitmap_study.MAX_DECODED_BYTES', 100_000):
-            job, = plan_batch([self.source], profile='bitmap', study_paper='source')
+            job, = plan_batch([self.source], profile='bitmap', study_paper='source', skip_verification=False)
         self.assertEqual(job.status, 'rejected')
         self.assertIn('By page 2, even grayscale images exceed', job.error)
         self.assertIsNone(job.output)
@@ -629,11 +629,11 @@ class BitmapStudyTests(unittest.TestCase):
         with patch('bitmap_study.MAX_ENCODED_IMAGE_BYTES', 200):
             make(1)
             with redirect_stdout(single_page_log):
-                optimize_bitmap(self.source, self.root/'single.pdf', paper='source')
+                optimize_bitmap(self.source, self.root/'single.pdf', paper='source', skip_verification=False)
             make(2)
             over_budget_log = StringIO()
             with redirect_stdout(over_budget_log), self.assertRaisesRegex(ValueError, 'total encoded image limit'):
-                optimize_bitmap(self.source, self.output, paper='source')
+                optimize_bitmap(self.source, self.output, paper='source', skip_verification=False)
         self.assertFalse(any(self.output.with_suffix(ext).exists() for ext in ('.pdf', '.json', '.md')))
         self.assertIn('Study pages rasterized: 1/2', over_budget_log.getvalue())
         self.assertNotIn('Study pages rasterized: 2/2', over_budget_log.getvalue())
@@ -660,22 +660,22 @@ class BitmapStudyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'require the bitmap profile'):
             optimize(self.source, self.output, viewing_copy=True, viewing_profile='quick', study_flatten_text=True)
         with self.assertRaisesRegex(ValueError, 'hash'):
-            optimize_bitmap(self.source, self.output, '0'*64)
+            optimize_bitmap(self.source, self.output, '0'*64, skip_verification=False)
 
     def test_budgets_and_batch_recovery_settings(self):
         self.fixture()
         from pdf_runtime import DiskBudgetExceeded
         with self.assertRaises(DiskBudgetExceeded):
-            optimize_bitmap(self.source, self.output, paper='source', disk_budget_bytes=1)
+            optimize_bitmap(self.source, self.output, paper='source', disk_budget_bytes=1, skip_verification=False)
         self.assertFalse(self.output.exists())
         from batch_workflow import plan_batch, _save_job, confirmation_text
-        job = plan_batch([self.source], profile='bitmap', study_paper='source', study_dpi=450)[0]
+        job = plan_batch([self.source], profile='bitmap', study_paper='source', study_dpi=450, skip_verification=False)[0]
         self.assertEqual(job.status, 'ready', job.error)
         _save_job(job)
-        self.assertEqual(plan_batch([self.source], profile='bitmap', study_paper='source', study_dpi=450)[0].output, job.output)
-        self.assertNotEqual(plan_batch([self.source], profile='bitmap')[0].output, job.output)
+        self.assertEqual(plan_batch([self.source], profile='bitmap', study_paper='source', study_dpi=450, skip_verification=False)[0].output, job.output)
+        self.assertNotEqual(plan_batch([self.source], profile='bitmap', skip_verification=False)[0].output, job.output)
         self.assertNotEqual(plan_batch([self.source], profile='bitmap', study_paper='source',
-                                       study_dpi=450, study_flatten_text=True)[0].output, job.output)
+                                       study_dpi=450, study_flatten_text=True, skip_verification=False)[0].output, job.output)
         self.assertIn('450 DPI', confirmation_text([job]))
         self.assertIn('Compare equations and small marks with the original', confirmation_text([job]))
 
@@ -687,7 +687,7 @@ class BitmapStudyTests(unittest.TestCase):
             writer.add_blank_page(1296, 1728)
             writer.write(self.source)
         original = self.source.read_bytes()
-        rejected = plan_batch([self.source], profile='bitmap', study_paper='source', study_dpi=600)[0]
+        rejected = plan_batch([self.source], profile='bitmap', study_paper='source', study_dpi=600, skip_verification=False)[0]
         self.assertEqual(rejected.status, 'rejected')
         self.assertIsNone(rejected.output)
         self.assertIn('Page 2.', confirmation_text([rejected]))
@@ -696,10 +696,10 @@ class BitmapStudyTests(unittest.TestCase):
             preflight(self.source, paper='source', dpi=600, flatten_text=True)
         for paper, dpi in (('source', 300), ('letter', 600)):
             with self.subTest(paper=paper, dpi=dpi):
-                job = plan_batch([self.source], profile='bitmap', study_paper=paper, study_dpi=dpi)[0]
+                job = plan_batch([self.source], profile='bitmap', study_paper=paper, study_dpi=dpi, skip_verification=False)[0]
                 self.assertEqual(job.status, 'ready', job.error)
         with self.assertRaisesRegex(ValueError, 'Choose a smaller paper size or a lower DPI'):
-            optimize_bitmap(self.source, self.output, paper='source', dpi=600)
+            optimize_bitmap(self.source, self.output, paper='source', dpi=600, skip_verification=False)
         self.assertEqual(self.source.read_bytes(), original)
         self.assertEqual(list(self.root.iterdir()), [self.source])
 
@@ -740,13 +740,13 @@ class BitmapStudyTests(unittest.TestCase):
         data.extend(f'4 0 obj\n<< /Type /XRef /Size 5 /Root 1 0 R /W [1 4 2] /Index [0 4] /Length {len(rows)} >>\nstream\n'.encode()+rows+b'\nendstream\n')
         data.extend(f'startxref\n{xref}\n%%EOF\n'.encode())
         self.source.write_bytes(data)
-        optimize_bitmap(self.source, self.output, paper='source')
+        optimize_bitmap(self.source, self.output, paper='source', skip_verification=False)
         report = json.loads(self.output.with_suffix('.json').read_text())
         self.assertTrue(report['source_preparation']['preservation']['complete'])
         self.output.unlink(); self.output.with_suffix('.json').unlink(); self.output.with_suffix('.md').unlink()
         with patch('bitmap_study.verify_xref_snapshot', side_effect=ValueError('graph changed')):
             with self.assertRaisesRegex(ValueError, 'graph changed'):
-                optimize_bitmap(self.source, self.output, paper='source')
+                optimize_bitmap(self.source, self.output, paper='source', skip_verification=False)
         self.assertFalse(self.output.exists())
         from bitmap_study import prepare_source, verify_xref_snapshot
         from pdf_runtime import RunBudget, qpdf_identity
@@ -770,7 +770,7 @@ class BitmapStudyTests(unittest.TestCase):
                 page[NameObject('/Contents')] = writer._add_object(content)
                 writer.write(self.source)
         make(commands)
-        optimize_bitmap(self.source, self.output)
+        optimize_bitmap(self.source, self.output, skip_verification=False)
         with PdfReader(self.output) as reader:
             obj = reader.pages[0]['/Resources']['/XObject']['/StudyImage']
             with Image.frombytes('L', (obj['/Width'], obj['/Height']), obj.get_data()) as image:
@@ -781,7 +781,7 @@ class BitmapStudyTests(unittest.TestCase):
                 reference = obj.get_data()
         make(commands.replace(b'100 100 m 100 100 l S', b''))
         damaged = self.root/'damaged.pdf'
-        optimize_bitmap(self.source, damaged)
+        optimize_bitmap(self.source, damaged, skip_verification=False)
         with PdfReader(damaged) as reader:
             self.assertNotEqual(reference, reader.pages[0]['/Resources']['/XObject']['/StudyImage'].get_data())
 
@@ -790,13 +790,13 @@ class BitmapStudyTests(unittest.TestCase):
         self.fixture()
         with patch('bitmap_study._run', return_value=CompletedProcess([], 3, '', 'WARNING: other damage')):
             with self.assertRaisesRegex(ValueError, 'Unresolved source syntax'):
-                optimize_bitmap(self.source, self.output)
+                optimize_bitmap(self.source, self.output, skip_verification=False)
         self.assertFalse(self.output.exists())
 
     def test_real_batch_child_receives_reviewed_settings(self):
         self.handwriting_fixture()
         from batch_workflow import BatchController, plan_batch
-        job = plan_batch([self.source], profile='bitmap', study_paper='source', study_dpi=450)[0]
+        job = plan_batch([self.source], profile='bitmap', study_paper='source', study_dpi=450, skip_verification=False)[0]
         controller = BatchController([job])
         controller.run()
         self.assertEqual(controller.jobs[0].status, 'optimized', controller.jobs[0].error)
@@ -806,7 +806,7 @@ class BitmapStudyTests(unittest.TestCase):
         self.assertTrue(report['verification']['complete'])
         self.assertEqual(report['inventory']['page_ink_counts'], [1, 1])
 
-        optimize_bitmap(self.source, self.output, paper='source', dpi=450)
+        optimize_bitmap(self.source, self.output, paper='source', dpi=450, skip_verification=False)
         with PdfReader(job.output) as reviewed, PdfReader(self.output) as fresh:
             self.assertEqual(len(reviewed.pages), len(fresh.pages))
             for left, right in zip(reviewed.pages, fresh.pages):
@@ -821,7 +821,7 @@ class BitmapStudyTests(unittest.TestCase):
         from batch_workflow import plan_batch
 
         self.fixture()
-        job, = plan_batch([self.source], profile='bitmap', study_paper='source')
+        job, = plan_batch([self.source], profile='bitmap', study_paper='source', skip_verification=False)
         evidence = job._bitmap_review
         stale_code = deepcopy(evidence)
         stale_code['context']['code_sha256'] = '0'*64
@@ -841,7 +841,7 @@ class BitmapStudyTests(unittest.TestCase):
         for label, review, overrides in cases:
             with self.subTest(label=label), patch('bitmap_study.inventory', wraps=inventory) as inspected:
                 output = self.root/f'{label}.pdf'
-                options = {'paper': 'source', **overrides}
+                options = {'paper': 'source', 'skip_verification': False, **overrides}
                 optimize_bitmap(self.source, output, job.source_sha256, _review_evidence=review, **options)
                 inspected.assert_called_once()
                 report = json.loads(output.with_suffix('.json').read_text())
@@ -852,7 +852,7 @@ class BitmapStudyTests(unittest.TestCase):
         from batch_workflow import BatchController, filehash, plan_batch
 
         self.fixture()
-        job, = plan_batch([self.source], profile='bitmap', study_paper='source')
+        job, = plan_batch([self.source], profile='bitmap', study_paper='source', skip_verification=False)
         self.assertIsNotNone(job._bitmap_review)
         self.fixture(annotation=True)
 
@@ -861,10 +861,10 @@ class BitmapStudyTests(unittest.TestCase):
         self.assertIn('source changed', result.error)
         with self.assertRaisesRegex(ValueError, 'reviewed source hash'):
             optimize_bitmap(self.source, self.output, job.source_sha256, paper='source',
-                            _review_evidence=job._bitmap_review)
+                            _review_evidence=job._bitmap_review, skip_verification=False)
         with self.assertRaisesRegex(ValueError, 'interactive annotations'):
             optimize_bitmap(self.source, self.output, filehash(self.source), paper='source',
-                            _review_evidence=job._bitmap_review)
+                            _review_evidence=job._bitmap_review, skip_verification=False)
         self.assertFalse(self.output.exists())
         self.assertFalse(job.output.exists())
 
@@ -880,7 +880,7 @@ class BitmapStudyTests(unittest.TestCase):
             return filehash(path)
         with patch('bitmap_study.filehash', side_effect=changed):
             with self.assertRaisesRegex(ValueError, 'Original changed'):
-                optimize_bitmap(self.source, self.output, paper='source')
+                optimize_bitmap(self.source, self.output, paper='source', skip_verification=False)
         self.assertFalse(self.output.exists())
         with PdfWriter() as writer:
             writer.add_blank_page(72, 96)
@@ -894,7 +894,7 @@ class BitmapStudyTests(unittest.TestCase):
         self.fixture()
         # The replacement has equal byte length, retaining the generated source index.
         self.source.write_bytes(self.source.read_bytes().replace(b'0 0 0 RG', b'0 0 1 RG'))
-        optimize_bitmap(self.source, self.output, paper='source')
+        optimize_bitmap(self.source, self.output, paper='source', skip_verification=False)
         report = json.loads(self.output.with_suffix('.json').read_text())
         self.assertEqual(report['pages'][0]['color'], 'RGB')
         from PIL import Image
@@ -914,7 +914,7 @@ class BitmapStudyTests(unittest.TestCase):
                 NameObject('/D'): DictionaryObject(), NameObject('/OCGs'): writer._add_object(ArrayObject([group]))})
             writer.write(self.source)
         self.assertEqual(preflight(self.source)['flattened_layers'], 1)
-        optimize_bitmap(self.source, self.output, paper='source')
+        optimize_bitmap(self.source, self.output, paper='source', skip_verification=False)
 
     def test_inherited_crop_and_rotation_do_not_clip_output(self):
         from pypdf.generic import ArrayObject, NumberObject
@@ -924,7 +924,7 @@ class BitmapStudyTests(unittest.TestCase):
             parent[NameObject('/CropBox')] = ArrayObject([NumberObject(n) for n in (0, 0, 36, 96)])
             parent[NameObject('/Rotate')] = NumberObject(90)
             writer.write(self.source)
-        optimize_bitmap(self.source, self.output, paper='source')
+        optimize_bitmap(self.source, self.output, paper='source', skip_verification=False)
         with PdfReader(self.output) as reader:
             self.assertEqual(list(reader.pages[0].mediabox), [0, 0, 96, 36])
             self.assertEqual(reader.pages[0].cropbox, reader.pages[0].mediabox)
@@ -941,7 +941,7 @@ class BitmapStudyTests(unittest.TestCase):
             form[NameObject('/Resources')] = resources
             page[NameObject('/Resources')] = resources
             writer.write(self.source)
-        optimize_bitmap(self.source, self.output, paper='source')
+        optimize_bitmap(self.source, self.output, paper='source', skip_verification=False)
         with PdfReader(self.output) as reader:
             self.assertFalse(any(isinstance(obj, dict) and obj.get('/Subtype') == '/Form' for obj in _current_objects(reader)))
 

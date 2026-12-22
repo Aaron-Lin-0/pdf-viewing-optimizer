@@ -19,7 +19,7 @@ def run(stage,folder):
         compatibility_fixture(folder/'matrix.pdf')
         interactive_fixture(folder/'interactive.pdf')
         for label in ('matrix','interactive'):
-            optimize_quick(folder/(label+'.pdf'),folder/(label+'.quick.pdf'))
+            optimize_quick(folder/(label+'.pdf'),folder/(label+'.quick.pdf'), skip_verification=False)
         return
     for label in ('matrix','interactive'):
         source=folder/(label+'.pdf');candidate=folder/(label+'.quick.pdf')

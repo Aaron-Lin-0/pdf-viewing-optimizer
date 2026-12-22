@@ -298,7 +298,7 @@ def _recover_job(source,source_hash,optimizer,profile='thorough',study_paper='le
             data=json.loads((folder/'job.json').read_text(encoding='utf-8'))
             output=Path(data['output']).absolute()
             job=Job(source,output,source_hash,data['status'],data.get('error'),data.get('optimizer','adaptive'),
-                    data.get('profile','thorough'),current_revision=current_revision)
+                    data.get('profile','thorough'),current_revision=current_revision,skip_verification=False)
             if profile=='bitmap':
                 job=replace(job,study_paper=data.get('study_paper'),study_dpi=data.get('study_dpi'),
                             study_flatten_text=data.get('study_flatten_text',False))
@@ -369,7 +369,7 @@ class Job:
     study_dpi: int = 300
     current_revision: bool | str = False
     study_flatten_text: bool = False
-    skip_verification: bool = False
+    skip_verification: bool = True
     _bitmap_review: dict | None = field(default=None, repr=False, compare=False)
 
     @property
@@ -378,7 +378,7 @@ class Job:
 
 
 def plan_batch(sources,optimizer='adaptive',profile='thorough',progress=None,*,note_options=None,renderer=None,
-               study_paper='letter',study_dpi=300,study_flatten_text=False,page_progress=None,skip_verification=False):
+               study_paper='letter',study_dpi=300,study_flatten_text=False,page_progress=None,skip_verification=True):
     if optimizer not in OPTIMIZER_LABELS:raise ValueError('Unknown PDF optimizer.')
     if profile not in PROFILE_LABELS:raise ValueError('Unknown viewing profile.')
     if profile=='bitmap':
@@ -535,7 +535,7 @@ def _run_reviewed_bitmap():
     try:
         optimize_bitmap(source, output, source_hash, Path(output).with_suffix('.checkpoint'),
                         DEFAULT_TIME_BUDGET_SECONDS, DEFAULT_DISK_BUDGET_BYTES,
-                        paper=paper, dpi=int(dpi), flatten_text=flatten_text == 'True', _review_evidence=evidence)
+                        paper=paper, dpi=int(dpi), flatten_text=flatten_text == 'True', skip_verification=False, _review_evidence=evidence)
     except Exception as exc:
         print(f'Error: {exc}', file=sys.stderr)
         if isinstance(exc, TimeBudgetExceeded):
@@ -570,7 +570,7 @@ def run_optimizer(job, emit, started, verification_workers=None, parallel_candid
         if not opts.optimize: command.append('--skip-optimize')
     if job.input_kind == 'pdf' and verification_workers is not None:command.extend(("--verification-workers",str(verification_workers)))
     if job.input_kind == 'pdf' and parallel_candidates:command.append('--parallel-candidates')
-    if job.skip_verification:command.append('--skip-verification')
+    command.append('--skip-verification' if job.skip_verification else '--verify')
     review = None
     if (job._bitmap_review is not None and job.input_kind == 'pdf' and job.profile == 'bitmap' and
             job.optimizer == 'adaptive' and not job.skip_verification and

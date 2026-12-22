@@ -378,6 +378,7 @@ class TestNoteToPdf(unittest.TestCase):
                 convert_note_to_pdf(
                     note_path=note_file,
                     output_pdf=out_pdf,
+                    skip_verification=False,
                     audit_dir=tmp / "a",
                 )
 
@@ -389,6 +390,7 @@ class TestNoteToPdf(unittest.TestCase):
                 convert_note_to_pdf(
                     note_path=note_file,
                     output_pdf=out_pdf,
+                    skip_verification=False,
                     audit_dir=tmp / "a",
                 )
 
@@ -406,6 +408,7 @@ class TestNoteToPdf(unittest.TestCase):
                     note_path=note_file,
                     output_pdf=out_pdf,
                     audit_dir=audit_dir,
+                    skip_verification=False,
                     time_budget_seconds=0.000001,
                 )
 
@@ -416,6 +419,7 @@ class TestNoteToPdf(unittest.TestCase):
                     output_pdf=out_pdf,
                     audit_dir=audit_dir,
                     skip_optimize=True,
+                    skip_verification=False,
                     disk_budget_bytes=10,
                 )
             # Output PDF must NOT have been published
@@ -432,6 +436,7 @@ class TestNoteToPdf(unittest.TestCase):
                 note_path=note_file,
                 audit_dir=audit_dir,
                 skip_optimize=True,
+                skip_verification=False,
                 strict=True,
             )
             self.assertEqual(report["status"], "success")
@@ -465,6 +470,7 @@ class TestNoteToPdf(unittest.TestCase):
                 note_path=reject_note,
                 output_pdf=out_pdf,
                 audit_dir=audit_dir,
+                skip_verification=False,
                 strict=True,
             )
 
@@ -503,6 +509,7 @@ class TestNoteToPdf(unittest.TestCase):
                 audit_dir=audit_dir,
                 page=1,
                 skip_optimize=True,
+                skip_verification=False,
                 strict=True,
             )
 
@@ -533,6 +540,7 @@ class TestNoteToPdf(unittest.TestCase):
                 output_pdf=out_pdf,
                 audit_dir=audit_dir,
                 page=1,
+                skip_verification=False,
                 strict=True,
             )
 
@@ -577,6 +585,7 @@ class TestNoteToPdf(unittest.TestCase):
                     audit_dir=audit_dir,
                     time_budget_seconds=100.0,
                     disk_budget_bytes=10_000_000,
+                    skip_verification=False,
                     strict=True,
                 )
 
@@ -745,6 +754,7 @@ class TestNoteToPdf(unittest.TestCase):
                 output_pdf=out_pdf,
                 audit_dir=audit_dir,
                 skip_optimize=True,
+                skip_verification=False,
                 strict=True,
             )
             self.assertEqual(report["status"], "success")
@@ -861,6 +871,7 @@ class TestNoteToPdf(unittest.TestCase):
                 audit_dir=audit_dir,
                 no_toc=True,
                 skip_optimize=True,
+                skip_verification=False,
                 strict=True,
             )
             self.assertEqual(report["status"], "success")
@@ -897,6 +908,7 @@ class TestNoteToPdf(unittest.TestCase):
                     fixed_stroke_width="0.35mm",
                     stroke_scale=0.24,
                     skip_optimize=True,
+                    skip_verification=False,
                     strict=True,
                 )
 
@@ -928,13 +940,13 @@ class RepairTests(unittest.TestCase):
                 root = Path(folder)
                 note = create_test_note(root/'n.note', toc_items=[{'id':'a', 'title':'A', 'page_uuid':'p1', 'page_idx':0}])
                 with patch('note_to_pdf.' + failing_stage, side_effect=ValueError('forced failure')):
-                    result = convert_note_to_pdf(note, root/'out.pdf', audit_dir=root/'audit', skip_optimize=True)
+                    result = convert_note_to_pdf(note, root/'out.pdf', audit_dir=root/'audit', skip_optimize=True, skip_verification=False)
                 self.assertEqual(result['status'], 'failed')
                 self.assertFalse((root/'out.pdf').exists())
                 self.assertFalse(Path(result['renderer']['args'][2]).parent.exists())
                 self.assertTrue((Path(result['audit_job_dir'])/'report.json').exists())
                 with patch('note_to_pdf.extract_toc', side_effect=AssertionError('must bypass')):
-                    result = convert_note_to_pdf(note, root/'bypass.pdf', audit_dir=root/'audit', skip_optimize=True, no_toc=True)
+                    result = convert_note_to_pdf(note, root/'bypass.pdf', audit_dir=root/'audit', skip_optimize=True, no_toc=True, skip_verification=False)
                 self.assertEqual(result['status'], 'success')
 
     def test_normalized_ids_conflicts_and_depth(self):
@@ -972,12 +984,12 @@ class RepairTests(unittest.TestCase):
                         for name in src.namelist(): out.writestr(prefix+name, src.read(name))
             info = inspect_note(combined)
             self.assertEqual([n['prefix'] for n in info['notes']], ['a/', 'z/'])
-            result = convert_note_to_pdf(combined, root/'out.pdf', audit_dir=root/'audit', skip_optimize=True)
+            result = convert_note_to_pdf(combined, root/'out.pdf', audit_dir=root/'audit', skip_optimize=True, skip_verification=False)
             self.assertEqual(result['status'], 'success')
             pdf = PdfReader(root/'out.pdf')
             self.assertEqual([pdf.get_destination_page_number(x) for x in pdf.outline], [0, 2])
             self.assertEqual([p.extract_text().strip() for p in pdf.pages], ['A', '', 'Z', ''])
-            result = convert_note_to_pdf(combined, root/'one.pdf', audit_dir=root/'audit', skip_optimize=True, page=3)
+            result = convert_note_to_pdf(combined, root/'one.pdf', audit_dir=root/'audit', skip_optimize=True, page=3, skip_verification=False)
             pdf = PdfReader(root/'one.pdf')
             self.assertEqual(pdf.outline[0].title, 'Z')
             self.assertEqual(pdf.get_destination_page_number(pdf.outline[0]), 0)
@@ -986,7 +998,7 @@ class RepairTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             note = create_test_note(root/'bad.note', extra_files={'toc/pb/bad':b'\x0a\xff'})
-            result = convert_note_to_pdf(note, root/'out.pdf', audit_dir=root/'audit', skip_optimize=True)
+            result = convert_note_to_pdf(note, root/'out.pdf', audit_dir=root/'audit', skip_optimize=True, skip_verification=False)
             self.assertEqual(result['status'], 'failed')
             self.assertFalse((root/'out.pdf').exists())
 

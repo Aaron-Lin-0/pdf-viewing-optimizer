@@ -15,13 +15,15 @@ Start here on Windows
 
 Choose a mode
 
-  Direct lossless cleanup is the default. It makes a smaller copy when preservation checks pass.
-  Thorough optimization (compare viewing speed) takes longer to test how quickly copies draw.
-  It requires Firefox or Zen.
+  Direct lossless cleanup is the default. It tries to reduce file size.
+  Thorough compares viewing speed only when verification is enabled.
+  Speed comparisons require Firefox or Zen.
   Bitmap study copy (pages as images) is experimental. It turns supported handwriting
   or scans into images. Zoom and print detail are limited, and the copy can be larger.
 
-  Skip verification (save an unverified PDF) is available in all GUI modes.
+  Skip verification starts selected for all PDF modes and BOOX notes.
+  Clear it to verify output. For viewing copies and notes, use --verify on the
+  command line or skip_verification=False in Python to turn checks on.
   Thorough runs the selected optimizer once and skips its benchmarks. Open the
   unverified PDF and compare it with the original before use.
 
@@ -97,7 +99,7 @@ selections collapse to one job. The Optimizer selector defaults to the repositor
 PDF Viewing Optimizer (recommended). qpdf-only and PyMuPDF-only runs remain available
 and use the same preservation, timing and publication gates. Stop after current preserves the active result and
 skips queued files. Each run keeps its accepted copy, reports and checkpoint in one
-adjacent NAME.optimized-YYYY-MM-DD folder. Same-day repeats use -2 and higher rather
+adjacent NAME.unverified-YYYY-MM-DD folder. Same-day repeats use -2 and higher rather
 than overwriting, so loose artifacts do not accumulate beside the original.
 Failures and reports-only results do not stop later files. The final summary
 shows what happened to each file and how to find its copy or report.
@@ -132,10 +134,10 @@ Choose Thorough optimization (compare viewing speed) in Create Viewing Copies.cm
 
 Optimize Viewing PDF.cmd is a single-file drag-and-drop launcher for Direct.
 
-The default creates NAME.optimized-YYYY-MM-DD\NAME.optimized.pdf plus reports and
+The default creates NAME.unverified-YYYY-MM-DD\NAME.unverified.pdf plus reports and
 checkpoint data. Supplying an explicit output path retains caller-controlled placement.
 
-Use --verification-workers N to select page-verification processes and
+With --verify, use --verification-workers N to select page-verification processes and
 --parallel-candidates to concurrently build independent built-in candidates. CLI-only limits
 are available as --time-budget-seconds and --disk-budget-bytes;
 --checkpoint selects a checkpoint directory beside the chosen output.

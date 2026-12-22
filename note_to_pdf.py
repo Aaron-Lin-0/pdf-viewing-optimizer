@@ -1,4 +1,4 @@
-"""Bridge BOOX .note archives to verified vector PDFs via boox-notes-renderer and quick_lossless."""
+"""Bridge BOOX .note archives to vector PDFs via boox-notes-renderer and quick_lossless."""
 import argparse
 import datetime
 import io
@@ -15,7 +15,7 @@ import tempfile
 import time
 import zipfile
 
-from pdf_runtime import RunBudget, TimeBudgetExceeded, DiskBudgetExceeded, filehash
+from pdf_runtime import add_verification_options, RunBudget, TimeBudgetExceeded, DiskBudgetExceeded, filehash
 from quick_lossless import optimize_quick
 
 MAX_ARCHIVE_ENTRIES = 50_000
@@ -817,9 +817,9 @@ def convert_note_to_pdf(
     no_toc=False,
     expected_source_sha256=None,
     expected_renderer_sha256=None,
-    skip_verification=False,
+    skip_verification=True,
 ):
-    """Bridge BOOX .note archive to verified vector PDF with isolation, disk safety, and budget enforcement."""
+    """Bridge BOOX .note archive to vector PDF with isolation, disk safety, and budget enforcement."""
     started = time.monotonic()
     note_path = Path(note_path).resolve()
     if not note_path.is_file():
@@ -839,7 +839,7 @@ def convert_note_to_pdf(
 
     # Reference tablet export
     ref_info = None
-    if reference_pdf and not skip_verification:
+    if reference_pdf:
         ref_path = Path(reference_pdf).resolve()
         if not ref_path.is_file():
             raise FileNotFoundError(f"Reference PDF not found: {ref_path}")
@@ -1019,7 +1019,7 @@ def convert_note_to_pdf(
                     time_budget_seconds=remaining_time,
                     disk_budget_bytes=remaining_disk,
                     optimizer=optimizer,
-                    **({'skip_verification':True} if skip_verification else {}),
+                    skip_verification=skip_verification,
                 )
                 opt_json_path = scratch_optimized_pdf.with_suffix('.json')
                 if opt_json_path.exists():
@@ -1115,7 +1115,7 @@ def convert_note_to_pdf(
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Convert BOOX .note archives to verified vector PDF with quick_lossless optimization."
+        description="Convert BOOX .note archives to vector PDF with quick_lossless optimization."
     )
     parser.add_argument("note_file", help="Path to input BOOX .note archive.")
     parser.add_argument("output_pdf", nargs="?", default=None, help="Path for destination vector PDF.")
@@ -1155,7 +1155,7 @@ def main(argv=None):
 
     parser.add_argument('--expected-source-sha256')
     parser.add_argument('--expected-renderer-sha256')
-    parser.add_argument('--skip-verification', action='store_true', help='Skip output verification in the optional Direct optimization pass.')
+    add_verification_options(parser)
     args = parser.parse_args(argv)
 
     if args.inspect_only:

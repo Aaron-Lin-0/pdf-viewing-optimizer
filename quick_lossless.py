@@ -248,7 +248,7 @@ def report_text(report):
 
 def optimize_quick(source,destination,expected_source_sha256=None,checkpoint=None,
                    time_budget_seconds=None,disk_budget_bytes=None,optimizer='adaptive',*,_reuse_snapshot_readers=False,
-                   skip_verification=False,_profile='quick'):
+                   skip_verification=True,_profile='quick'):
     if optimizer not in {'adaptive','qpdf'} and not (skip_verification and _profile=='thorough' and optimizer=='pymupdf'):
         raise ValueError('Quick mode supports adaptive or qpdf.')
     source=Path(source).expanduser().absolute();destination=Path(destination).expanduser().absolute()

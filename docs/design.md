@@ -258,8 +258,11 @@ strength control are conditional research in the [roadmap](roadmap.md#current-wo
 
 ## Unverified copies
 
-**Skip verification (save an unverified PDF)** and `--skip-verification` are
-explicit opt-ins. Direct runs its selected transformation or compression pass.
+**Skip verification (save an unverified PDF)** starts selected for PDF
+and BOOX jobs. The CLI defaults to `--skip-verification` for viewing copies
+and note conversion. Clear the checkbox, pass `--verify`, or set
+`skip_verification=False` in Python to enable output checks. Batch workers
+receive the explicit choice. Legacy non-viewing modes retain their checks. Direct runs its selected transformation or compression pass.
 Bitmap keeps source eligibility and rasterization and skips optional packing and
 the saved-image and retained-feature comparisons. Thorough runs the adaptive Direct
 recipe or one pass of the selected external optimizer and skips candidate selection

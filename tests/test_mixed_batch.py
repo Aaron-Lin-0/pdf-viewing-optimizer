@@ -13,7 +13,7 @@ class MixedBatchTests(unittest.TestCase):
     def test_skip_verification_applies_to_note_conversion(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
             note = create_test_note(Path(folder)/'notes.note')
-            job, = plan_batch([note], skip_verification=True)
+            job, = plan_batch([note])
             result, = BatchController([job]).run()
             self.assertEqual(result.status, 'unverified', result.error)
             report = json.loads(result.output.with_suffix('.json').read_text(encoding='utf-8'))
@@ -27,7 +27,7 @@ class MixedBatchTests(unittest.TestCase):
             root=Path(td);pdf=root/'same.pdf';note=root/'same.NOTE'
             w=PdfWriter();w.add_blank_page(width=100,height=100);w.write(pdf);w.close()
             create_test_note(note,shapes=[{'pen_type':6,'text_plain':'Hello'}])
-            jobs=plan_batch([note,pdf,note],profile='quick',note_options=NoteOptions(mode='fixed',optimize=False))
+            jobs=plan_batch([note,pdf,note],profile='quick',note_options=NoteOptions(mode='fixed',optimize=False), skip_verification=False)
             self.assertEqual([j.input_kind for j in jobs],['note','pdf'])
             self.assertTrue(all(j.status=='ready' for j in jobs))
             self.assertNotEqual(jobs[0].output.parent,jobs[1].output.parent)
@@ -45,13 +45,13 @@ class MixedBatchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as td:
             root=Path(td);pdf=root/'a.pdf';note=create_test_note(root/'a.note')
             w=PdfWriter();w.add_blank_page(width=100,height=100);w.write(pdf);w.close()
-            jobs=plan_batch([note,pdf],profile='quick',renderer=root/'missing.exe')
+            jobs=plan_batch([note,pdf],profile='quick',renderer=root/'missing.exe', skip_verification=False)
             self.assertEqual([j.status for j in jobs],['rejected','ready'])
 
     def test_review_identity_changes_block_note_child(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as td:
             root=Path(td);note=create_test_note(root/'a.note')
-            job=plan_batch([note],note_options=NoteOptions(optimize=False))[0]
+            job=plan_batch([note],note_options=NoteOptions(optimize=False), skip_verification=False)[0]
             bad=replace(job,renderer_sha256='0'*64)
             self.assertEqual(BatchController([bad]).run()[0].status,'rejected')
             note.write_bytes(b'changed')
@@ -70,7 +70,7 @@ class MixedBatchTests(unittest.TestCase):
             with self.subTest(target=target), tempfile.TemporaryDirectory(dir=Path(__file__).parent) as td:
                 root=Path(td);note=create_test_note(root/'n.note');binary=root/'renderer.exe'
                 shutil.copyfile(find_renderer(),binary)
-                job=plan_batch([note],renderer=binary,note_options=NoteOptions(optimize=False))[0]
+                job=plan_batch([note],renderer=binary,note_options=NoteOptions(optimize=False), skip_verification=False)[0]
                 self.assertEqual(job.status,'ready',job.error)
                 def race(job,emit,started):
                     if target=='source':create_test_note(note,shapes=[{'pen_type':6,'text_plain':'Changed'}])
@@ -90,7 +90,7 @@ class MixedBatchTests(unittest.TestCase):
         from pdf_runtime import TimeBudgetExceeded,DiskBudgetExceeded
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as td:
             note=create_test_note(Path(td)/'n.note',extra_files={'toc/pb/bad':b'\x0a\xff'})
-            job=plan_batch([note],note_options=NoteOptions(optimize=False))[0]
+            job=plan_batch([note],note_options=NoteOptions(optimize=False), skip_verification=False)[0]
             result=BatchController([job]).run()[0]
             self.assertEqual(result.status,'failed')
             self.assertIn('Truncated',result.error)
@@ -126,8 +126,6 @@ class MixedGuiTests(unittest.TestCase):
                     modes=next(w for w in widgets if isinstance(w,ttk.Combobox) and NOTE_WIDTH_LABELS['fixed'] in w['values'])
                     modes.set(NOTE_WIDTH_LABELS['fixed']);root.update()
                     checkbox=next(w for w in widgets if isinstance(w,ttk.Checkbutton) and str(w['text']).startswith('Skip verification'))
-                    self.assertFalse(checkbox.instate(['selected']))
-                    checkbox.invoke()
                     self.assertTrue(checkbox.instate(['selected']))
                     review=next(w for w in widgets if isinstance(w,ttk.Button) and str(w['text']).startswith('Review and run'))
                     review.invoke()

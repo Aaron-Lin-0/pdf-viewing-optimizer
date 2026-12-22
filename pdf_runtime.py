@@ -50,6 +50,15 @@ class DiskBudgetExceeded(RuntimeError):
     pass
 
 
+def add_verification_options(parser, *, default=True):
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--verify', dest='skip_verification', action='store_false',
+                       help='Enable output verification and, in Thorough mode, benchmarks.')
+    group.add_argument('--skip-verification', action='store_true',
+                       help='Skip output verification (default for viewing copies and BOOX notes).')
+    parser.set_defaults(skip_verification=default)
+
+
 class RunBudget:
     def __init__(self, seconds=None, bytes_limit=None, checkpoint=None):
         self.started=time.monotonic();self.seconds=seconds;self.bytes_limit=bytes_limit

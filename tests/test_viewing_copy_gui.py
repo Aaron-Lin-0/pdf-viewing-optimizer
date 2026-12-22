@@ -77,7 +77,7 @@ class BitmapPreviewTests(unittest.TestCase):
             self.assertEqual(first[:3], second[:3])
             self.assertNotEqual(images[3], second[3])
             self.assertEqual(list(Path(folder).iterdir()), [source])
-            optimize_bitmap(source, output)
+            optimize_bitmap(source, output, skip_verification=False)
             with PdfReader(output) as saved, ExitStack() as stack:
                 original, study, original_detail, study_detail = [
                     stack.enter_context(Image.open(BytesIO(image))) for image in images]
@@ -202,15 +202,15 @@ class WindowsPathTests(unittest.TestCase):
             source = root / ('x' * (235 - len(str(root)) - len('.pdf')) + '.pdf')
             self.assertEqual(len(str(source)), 236)
             make_pdf(source)
-            first = plan_batch([source], profile='quick')[0]
+            first = plan_batch([source], profile='quick', skip_verification=False)[0]
             self.assertEqual(first.status, 'ready', first.error)
             self.assertEqual(first.output.parent, root)
             first.output.touch()
-            second = plan_batch([source], profile='quick')[0]
+            second = plan_batch([source], profile='quick', skip_verification=False)[0]
             self.assertEqual(second.status, 'ready', second.error)
             self.assertNotEqual(first.output, second.output)
             _save_job(replace(second, status='timeout'))
-            self.assertEqual(plan_batch([source], profile='quick')[0].output, second.output)
+            self.assertEqual(plan_batch([source], profile='quick', skip_verification=False)[0].output, second.output)
 
     @unittest.skipUnless(os.name == 'nt', 'Windows path limit')
     def test_deep_folder_is_rejected_in_review(self):
@@ -219,7 +219,7 @@ class WindowsPathTests(unittest.TestCase):
             root.mkdir()
             source = root / 'notes.pdf'
             make_pdf(source)
-            job = plan_batch([source], profile='quick')[0]
+            job = plan_batch([source], profile='quick', skip_verification=False)[0]
             self.assertEqual(job.status, 'rejected')
             self.assertIn('shorter folder path', job.error)
 
@@ -244,7 +244,7 @@ class ViewingCopyGuiTests(unittest.TestCase):
             for profile, optimizer in (('quick','adaptive'), ('quick','qpdf'), ('bitmap','adaptive'),
                                        ('thorough','adaptive'), ('thorough','qpdf'), ('thorough','pymupdf')):
                 with self.subTest(profile=profile, optimizer=optimizer):
-                    planned, = plan_batch([source], profile=profile, optimizer=optimizer, skip_verification=True)
+                    planned, = plan_batch([source], profile=profile, optimizer=optimizer)
                     self.assertTrue(planned.skip_verification)
                     self.assertIn('.unverified.pdf', planned.output.name)
                     self.assertIn('verification is off', confirmation_text((planned,)))
@@ -440,6 +440,10 @@ class ViewingCopyGuiTests(unittest.TestCase):
                 wait_for(lambda:profile.instate(['!disabled']))
                 profile.set(PROFILE_LABELS['thorough'])
                 wait_for(lambda:'Thorough needs setup' in root.title())
+                verify = next(w for w in descendants(root) if isinstance(w, ttk.Checkbutton)
+                              and str(w['text']).startswith('Skip verification'))
+                self.assertTrue(verify.instate(['selected']) and worker.instate(['disabled']))
+                verify.invoke()
                 self.assertTrue(optimizer.instate(['!disabled']) and worker.instate(['!disabled']))
                 profile.set(PROFILE_LABELS['quick'])
                 wait_for(lambda:optimizer.instate(['disabled']) and worker.instate(['disabled']))
@@ -492,7 +496,7 @@ class ViewingCopyGuiTests(unittest.TestCase):
             try:
                 wait_for(lambda: review.instate(['!disabled']))
                 self.assertTrue(profile.winfo_ismapped() and verify.winfo_ismapped())
-                self.assertFalse(verify.instate(['selected']))
+                self.assertTrue(verify.instate(['selected']))
                 self.assertFalse(log.winfo_ismapped() or paper.winfo_ismapped() or pen.winfo_ismapped())
                 self.assertFalse(progress.winfo_ismapped())
                 self.assertEqual([file_list.item(item, 'text') for item in file_list.get_children()], [pdf.name])
@@ -578,6 +582,10 @@ class ViewingCopyGuiTests(unittest.TestCase):
                     self.assertTrue(review_button.instate(['!disabled']))
                     profile.set(PROFILE_LABELS['thorough'])
                     wait_for(lambda:review_button.instate(['!disabled']))
+                    verify = next(w for w in widgets if isinstance(w, ttk.Checkbutton)
+                                  and str(w['text']).startswith('Skip verification'))
+                    self.assertTrue(verify.instate(['selected']))
+                    verify.invoke()
                     root.setvar(worker['textvariable'], 3)
                     parallel.invoke()
                     review_button.invoke()
@@ -743,7 +751,7 @@ class ViewingCopyGuiTests(unittest.TestCase):
     def test_quick_profile_is_reviewed_and_isolated_from_thorough_recovery(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
             source=Path(folder)/'source.pdf';make_pdf(source)
-            quick=plan_batch([source],profile='quick')[0]
+            quick=plan_batch([source],profile='quick', skip_verification=False)[0]
             self.assertEqual(quick.profile,'quick');self.assertEqual(quick.optimizer,'adaptive')
             text=confirmation_text((quick,))
             self.assertIn('Direct lossless cleanup',text)
@@ -751,8 +759,8 @@ class ViewingCopyGuiTests(unittest.TestCase):
             self.assertNotIn('PDFium verification RAM',text)
             _save_job(replace(quick,status='running'))
             self.assertEqual(json.loads(quick.output.with_suffix('.checkpoint').joinpath('job.json').read_text())['schema'],2)
-            self.assertEqual(plan_batch([source],profile='quick')[0].output,quick.output)
-            self.assertNotEqual(plan_batch([source],'qpdf')[0].output,quick.output)
+            self.assertEqual(plan_batch([source],profile='quick', skip_verification=False)[0].output,quick.output)
+            self.assertNotEqual(plan_batch([source],'qpdf', skip_verification=False)[0].output,quick.output)
 
     def test_direct_setup_checks_renderers_but_does_not_require_browser(self):
         from unittest.mock import patch
@@ -770,7 +778,7 @@ class ViewingCopyGuiTests(unittest.TestCase):
         from batch_workflow import validate_result
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
             source=Path(folder)/'source.pdf';make_pdf(source)
-            quick=plan_batch([source],profile='quick')[0];_save_job(quick)
+            quick=plan_batch([source],profile='quick', skip_verification=False)[0];_save_job(quick)
             complete(quick,'optimized',profile='thorough')
             with self.assertRaisesRegex(RuntimeError,'profile'):validate_result(quick)
             complete(quick,'optimized',profile='quick')
@@ -781,7 +789,7 @@ class ViewingCopyGuiTests(unittest.TestCase):
             sources = [Path(folder) / name for name in ('renderer.pdf', 'small.pdf')]
             for source in sources:
                 make_pdf(source)
-            jobs = plan_batch(sources, profile='quick')
+            jobs = plan_batch(sources, profile='quick', skip_verification=False)
 
             def runner(job, emit, started):
                 started()
@@ -803,13 +811,13 @@ class ViewingCopyGuiTests(unittest.TestCase):
             writer = PdfWriter(source, incremental=True)
             writer.add_metadata({'/Title': 'Revision'})
             writer.write(revised)
-            job = plan_batch([revised], profile='quick')[0]
+            job = plan_batch([revised], profile='quick', skip_verification=False)[0]
             self.assertEqual(job.status, 'rejected')
             review = confirmation_text((job,))
             self.assertIn('incremental revisions', review)
             self.assertIn('Select Thorough optimization', review)
             self.assertIn('do not receive output reports', review)
-            self.assertEqual(plan_batch([revised], profile='thorough')[0].status, 'ready')
+            self.assertEqual(plan_batch([revised], profile='thorough', skip_verification=False)[0].status, 'ready')
             self.assertCountEqual(Path(folder).iterdir(), (source, revised))
 
     def test_picker_accumulates_pdfs_across_folders(self):
@@ -838,7 +846,7 @@ class ViewingCopyGuiTests(unittest.TestCase):
             def __exit__(self,*_args):pass
             def wait(self):return 0
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
-            source=Path(folder)/'source.pdf';make_pdf(source);job=plan_batch([source])[0]
+            source=Path(folder)/'source.pdf';make_pdf(source);job=plan_batch([source], skip_verification=False)[0]
             with patch('batch_workflow.subprocess.Popen',return_value=Child()) as popen:
                 run_optimizer(job,lambda *_:None,lambda:None,3,True)
             command=popen.call_args.args[0]
@@ -849,15 +857,15 @@ class ViewingCopyGuiTests(unittest.TestCase):
     def test_optimizer_selection_is_reviewed_and_recovery_specific(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
             source=Path(folder)/'source.pdf';make_pdf(source)
-            qpdf=plan_batch([source],'qpdf')[0]
+            qpdf=plan_batch([source],'qpdf', skip_verification=False)[0]
             self.assertEqual(qpdf.optimizer,'qpdf')
             self.assertIn(OPTIMIZER_LABELS['qpdf'],confirmation_text((qpdf,)))
             _save_job(replace(qpdf,status='running'))
-            self.assertEqual(plan_batch([source],'qpdf')[0].output,qpdf.output)
-            adaptive=plan_batch([source])[0]
+            self.assertEqual(plan_batch([source],'qpdf', skip_verification=False)[0].output,qpdf.output)
+            adaptive=plan_batch([source], skip_verification=False)[0]
             self.assertEqual(adaptive.optimizer,'adaptive')
             self.assertNotEqual(adaptive.output,qpdf.output)
-            with self.assertRaisesRegex(ValueError,'Unknown'):plan_batch([source],'other')
+            with self.assertRaisesRegex(ValueError,'Unknown'):plan_batch([source],'other', skip_verification=False)
 
     def test_memory_detection_failure_is_reported_as_unavailable(self):
         from unittest.mock import patch
@@ -990,7 +998,7 @@ class ViewingCopyGuiTests(unittest.TestCase):
 
     def test_second_process_claim_is_rejected(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
-            source=Path(folder)/'source.pdf';make_pdf(source);job=plan_batch([source])[0]
+            source=Path(folder)/'source.pdf';make_pdf(source);job=plan_batch([source], skip_verification=False)[0]
             claim=_claim_job(job)
             try:
                 with self.assertRaisesRegex(JobAlreadyRunning,'already being optimized'):_claim_job(job)
@@ -1004,7 +1012,7 @@ class ViewingCopyGuiTests(unittest.TestCase):
 
     def test_checkpoint_symlink_is_rejected(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
-            root=Path(folder);source=root/'source.pdf';make_pdf(source);job=plan_batch([source])[0]
+            root=Path(folder);source=root/'source.pdf';make_pdf(source);job=plan_batch([source], skip_verification=False)[0]
             job.output.parent.mkdir()
             target=root/'elsewhere';target.mkdir()
             try:job.output.with_suffix('.checkpoint').symlink_to(target,target_is_directory=True)
@@ -1017,7 +1025,7 @@ class ViewingCopyGuiTests(unittest.TestCase):
             make_pdf(first); make_pdf(second)
             today=date.today().isoformat()
             first.with_name(f"first.optimized-{today}").mkdir()
-            jobs = plan_batch([first, second, first])
+            jobs = plan_batch([first, second, first], skip_verification=False)
             self.assertEqual([job.source for job in jobs], [first.absolute(), second.absolute()])
             self.assertEqual(jobs[0].output.parent.name, f"first.optimized-{today}-2")
             self.assertEqual(jobs[0].output.name, "first.optimized.pdf")
@@ -1030,21 +1038,21 @@ class ViewingCopyGuiTests(unittest.TestCase):
             self.assertIn(f'Source: {first}',text)
             self.assertIn(f'Planned copy location: {jobs[0].output}',text)
             self.assertIn('Candidate generation: parallel',text)
-            self.assertEqual([job.source for job in plan_batch([second, first])],
+            self.assertEqual([job.source for job in plan_batch([second, first], skip_verification=False)],
                              [second.absolute(), first.absolute()])
 
     def test_preflight_rejects_missing_and_encrypted_inputs(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
             encrypted, missing = Path(folder) / "locked.pdf", Path(folder) / "missing.pdf"
             make_pdf(encrypted, encrypted=True)
-            jobs = plan_batch([encrypted, missing])
+            jobs = plan_batch([encrypted, missing], skip_verification=False)
             self.assertEqual([job.status for job in jobs], ["rejected", "rejected"])
             self.assertIn("Encrypted", jobs[0].error)
 
     def test_confirmation_cancel_skips_ready_jobs_without_launching(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
             source = Path(folder) / "source.pdf"; make_pdf(source)
-            controller = BatchController(plan_batch([source]), runner=lambda *_: self.fail("launched"))
+            controller = BatchController(plan_batch([source], skip_verification=False), runner=lambda *_: self.fail("launched"))
             results = controller.cancel()
             self.assertEqual(results[0].status, "skipped")
             self.assertEqual(controller.launches, 0)
@@ -1054,7 +1062,7 @@ class ViewingCopyGuiTests(unittest.TestCase):
         for race in ("source", "folder", "output"):
             with self.subTest(race=race), tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
                 source = Path(folder) / "source.pdf"; make_pdf(source)
-                jobs = plan_batch([source])
+                jobs = plan_batch([source], skip_verification=False)
                 if race == "source":
                     source.write_bytes(b"changed")
                 elif race == "folder":
@@ -1077,7 +1085,7 @@ class ViewingCopyGuiTests(unittest.TestCase):
                 source.write_bytes(b"changed after launch")
                 optimize_viewing(job.source, job.output, job.source_sha256)
 
-            result = BatchController(plan_batch([source]), runner=runner).run()[0]
+            result = BatchController(plan_batch([source], skip_verification=False), runner=runner).run()[0]
             self.assertEqual(result.status, "failed")
             self.assertIn("reviewed source hash", result.error)
             self.assertFalse(any(path.exists() for path in result.targets))
@@ -1091,7 +1099,7 @@ class ViewingCopyGuiTests(unittest.TestCase):
                 job.output.write_bytes(b"other process")
                 raise FileExistsError("output appeared during processing")
 
-            result = BatchController(plan_batch([source]), runner=runner).run()[0]
+            result = BatchController(plan_batch([source], skip_verification=False), runner=runner).run()[0]
             self.assertEqual(result.status, "failed")
             self.assertEqual(result.output.read_bytes(), b"other process")
 
@@ -1105,7 +1113,7 @@ class ViewingCopyGuiTests(unittest.TestCase):
                     raise OSError("could not start")
                 started(); complete(job)
 
-            results = BatchController(plan_batch(sources), runner=runner).run()
+            results = BatchController(plan_batch(sources, skip_verification=False), runner=runner).run()
             self.assertEqual([item.status for item in results], ["failed", "no improvement"])
 
     def test_time_and_disk_budgets_are_typed_terminal_results(self):
@@ -1113,9 +1121,9 @@ class ViewingCopyGuiTests(unittest.TestCase):
             with self.subTest(status=status), tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
                 source=Path(folder)/'source.pdf';make_pdf(source)
                 def runner(job,emit,started):started();raise error
-                result=BatchController(plan_batch([source]),runner=runner).run()[0]
+                result=BatchController(plan_batch([source], skip_verification=False),runner=runner).run()[0]
                 self.assertEqual(result.status,status)
-                recovered=plan_batch([source])[0]
+                recovered=plan_batch([source], skip_verification=False)[0]
                 self.assertEqual(recovered.status,'ready')
                 self.assertEqual(recovered.output,result.output)
 
@@ -1124,9 +1132,9 @@ class ViewingCopyGuiTests(unittest.TestCase):
             for action in ('stop','close'):
                 with self.subTest(saved_status=saved_status,action=action),\
                      tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
-                    source=Path(folder)/'source.pdf';make_pdf(source);job=plan_batch([source])[0]
+                    source=Path(folder)/'source.pdf';make_pdf(source);job=plan_batch([source], skip_verification=False)[0]
                     _save_job(replace(job,status=saved_status,error='saved progress'))
-                    retry=plan_batch([source])[0]
+                    retry=plan_batch([source], skip_verification=False)[0]
                     self.assertEqual(retry.output,job.output)
                     controller=BatchController((retry,),runner=lambda *_:self.fail('launched'))
                     if action=='close':self.assertTrue(controller.request_close())
@@ -1134,18 +1142,18 @@ class ViewingCopyGuiTests(unittest.TestCase):
                     self.assertEqual(controller.jobs[0].status,'skipped');self.assertEqual(controller.launches,0)
                     record=json.loads(job.output.with_suffix('.checkpoint').joinpath('job.json').read_text())
                     self.assertEqual(record['status'],saved_status)
-                    recovered=plan_batch([source])[0]
+                    recovered=plan_batch([source], skip_verification=False)[0]
                     self.assertEqual(recovered.status,'ready');self.assertEqual(recovered.output,job.output)
                     self.assertEqual(recovered.output.with_suffix('.checkpoint'),job.output.with_suffix('.checkpoint'))
 
     def test_restart_recovers_valid_terminal_report_and_resumes_incomplete_job(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
             source=Path(folder)/'source.pdf';make_pdf(source)
-            job=plan_batch([source])[0]
+            job=plan_batch([source], skip_verification=False)[0]
             _save_job(replace(job,status='running'))
-            self.assertEqual(plan_batch([source])[0].status,'ready')
+            self.assertEqual(plan_batch([source], skip_verification=False)[0].status,'ready')
             complete(job)
-            recovered=plan_batch([source])[0]
+            recovered=plan_batch([source], skip_verification=False)[0]
             self.assertEqual(recovered.status,'no improvement')
             self.assertEqual(recovered.output,job.output)
 
@@ -1163,7 +1171,7 @@ class ViewingCopyGuiTests(unittest.TestCase):
                     complete(job, "optimized" if job.source.name == "first.pdf" else "no improvement")
                 finally: active -= 1
 
-            results = BatchController(plan_batch(sources), runner=runner).run()
+            results = BatchController(plan_batch(sources, skip_verification=False), runner=runner).run()
             self.assertEqual([item.status for item in results], ["optimized", "failed", "no improvement"])
             self.assertFalse(results[2].output.exists())
 
@@ -1183,7 +1191,7 @@ class ViewingCopyGuiTests(unittest.TestCase):
                     elif case == "source path": complete(job, source=str(Path(folder) / "other.pdf"))
                     else: complete(job, "optimized", output_sha256="0" * 64)
 
-                self.assertEqual(BatchController(plan_batch([source]), runner=runner).run()[0].status, "failed")
+                self.assertEqual(BatchController(plan_batch([source], skip_verification=False), runner=runner).run()[0].status, "failed")
 
     def test_stop_after_current_and_close_boundaries_skip_queue(self):
         for action in ("stop", "close"):
@@ -1205,7 +1213,7 @@ class ViewingCopyGuiTests(unittest.TestCase):
                     complete(job)
                     if action == "stop": controller.request_stop()
 
-                controller = BatchController(plan_batch(sources), emit=emit, runner=runner)
+                controller = BatchController(plan_batch(sources, skip_verification=False), emit=emit, runner=runner)
                 results = controller.run()
                 self.assertEqual([item.status for item in results], ["no improvement", "skipped"])
                 self.assertEqual(controller.launches, 1)

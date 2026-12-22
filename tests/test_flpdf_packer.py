@@ -107,10 +107,10 @@ class FlpdfPackerTests(unittest.TestCase):
             writer.write(self.source)
             baseline = self.folder/'baseline.pdf'
             with patch.dict(os.environ, {'PDF_RUST_BITMAP_DEFLATE':''}):
-                optimize_bitmap(self.source, baseline, paper='source')
+                optimize_bitmap(self.source, baseline, paper='source', skip_verification=False)
             with patch.dict(os.environ, {'PDF_RUST_BITMAP_DEFLATE':str(library)}):
                 copy = self.folder/'native.pdf'
-                optimize_bitmap(self.source, copy, paper='source')
+                optimize_bitmap(self.source, copy, paper='source', skip_verification=False)
                 native = json.loads(copy.with_suffix('.json').read_text(encoding='utf-8'))
                 reference = json.loads(baseline.with_suffix('.json').read_text(encoding='utf-8'))
                 self.assertEqual(native['pages'], reference['pages'])
@@ -142,7 +142,7 @@ class FlpdfPackerTests(unittest.TestCase):
 
         with (patch.dict(os.environ, {'PDF_RUST_PACKER':str(self.packer)}),
               patch('bitmap_study.check_qpdf', side_effect=refuse_native)):
-            optimize_bitmap(self.source, output, paper='source')
+            optimize_bitmap(self.source, output, paper='source', skip_verification=False)
         report = json.loads(output.with_suffix('.json').read_text(encoding='utf-8'))
         self.assertEqual(report['packing']['engine'], 'qpdf')
         self.assertIn('Injected syntax refusal', report['packing']['fallback_reason'])
@@ -165,6 +165,6 @@ class FlpdfPackerTests(unittest.TestCase):
         with (patch.dict(os.environ, {'PDF_RUST_PACKER':str(self.packer)}),
               patch.object(FlpdfPacker, 'try_pack', change_verified_bytes),
               self.assertRaisesRegex(ValueError, 'changed after verification')):
-            optimize_bitmap(self.source, output, paper='source')
+            optimize_bitmap(self.source, output, paper='source', skip_verification=False)
         self.assertFalse(output.exists())
         self.assertFalse(output.with_suffix('.json').exists())

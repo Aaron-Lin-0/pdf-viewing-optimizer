@@ -1,4 +1,4 @@
-"""Accessible Windows picker for sequential verified viewing-copy jobs."""
+"""Accessible Windows picker for sequential viewing-copy jobs."""
 
 import multiprocessing
 import os
@@ -431,7 +431,7 @@ def main(initial_paths=()):
     ttk.Label(controls,text='Copy settings',style='Section.TLabel').grid(row=0,column=0,sticky='w',pady=(0,12))
     resources=system_resources();worker_count=tk.IntVar(value=min(2,resources['logical_cpu_count']))
     parallel_candidates=tk.BooleanVar(value=False)
-    skip_verification=tk.BooleanVar(value=False)
+    skip_verification=tk.BooleanVar(value=True)
     profile_choice=tk.StringVar(value=PROFILE_LABELS['quick'])
     optimizer_choice=tk.StringVar(value=OPTIMIZER_LABELS['adaptive'])
     resource_text=tk.StringVar()

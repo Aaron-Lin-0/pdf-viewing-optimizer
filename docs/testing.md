@@ -274,7 +274,7 @@ A separate three-page fixture covers internal-link zoom, comments, editable/read
 To exercise the complete selection and publication pipeline on the generated matrix:
 
 ```powershell
-.\.venv\Scripts\python.exe optimize_pdf.py (Join-Path $thoroughFixtures 'matrix.pdf') (Join-Path $thoroughFixtures 'matrix.viewing.pdf') --viewing-copy
+.\.venv\Scripts\python.exe optimize_pdf.py (Join-Path $thoroughFixtures 'matrix.pdf') (Join-Path $thoroughFixtures 'matrix.viewing.pdf') --viewing-copy --verify
 ```
 
 A reports-only **no improvement** outcome is valid. Never force publication when the checks reject all candidates.

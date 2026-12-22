@@ -64,7 +64,7 @@ def benchmark(source, folder, node):
         print(f"{source.name}: optimization pass {number}", flush=True)
         output = folder / f"pass-{number}.pdf"
         command = [sys.executable, str(ROOT / "optimize_pdf.py"),
-                   str(versions[-1]), str(output), "--viewing-copy", "--viewing-profile", "quick",
+                   str(versions[-1]), str(output), "--viewing-copy", "--verify", "--viewing-profile", "quick",
                    "--expected-source-sha256", hashes[-1], "--time-budget-seconds", "1200"]
         with output.with_suffix(".log").open("x", encoding="utf-8") as log:
             started = monotonic()

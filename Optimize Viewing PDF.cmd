@@ -5,7 +5,7 @@ if not defined PDF_PYTHON set "PDF_PYTHON=%USERPROFILE%\.cache\codex-runtimes\co
 if not exist "%PDF_PYTHON%" set "PDF_PYTHON=python"
 if exist "%~dp0..\work\pdf-tools\pymupdf" set "PYTHONPATH=%~dp0..\work\pdf-tools;%PYTHONPATH%"
 if "%~1"=="" (
-    echo Drag one PDF onto this launcher to create a smaller lossless copy.
+    echo Drag one PDF onto this launcher to create an unverified viewing copy.
     pause
     exit /b 1
 )

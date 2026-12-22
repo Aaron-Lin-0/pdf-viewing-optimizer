@@ -29,13 +29,29 @@ def make_pdf(path, color="1 0 0", encrypted=False):
 
 
 class OptimizerTests(unittest.TestCase):
-    def test_default_viewing_copy_uses_a_dated_artifact_folder(self):
+    def test_viewing_api_defaults_to_unverified_in_all_profiles(self):
+        for profile in ('quick', 'bitmap', 'thorough'):
+            target = 'bitmap_study.optimize_bitmap' if profile == 'bitmap' else 'quick_lossless.optimize_quick'
+            with self.subTest(profile=profile), patch(target) as run:
+                optimizer.optimize('source.pdf', 'copy.pdf', viewing_copy=True, viewing_profile=profile)
+                self.assertTrue(run.call_args.kwargs['skip_verification'])
+
+    def test_note_cli_verification_choice(self):
+        import note_to_pdf
+        result = dict(status='success', conversion_verdict='converted', optimization_verdict='saved')
+        for flags, skip in (([], True), (['--verify'], False), (['--skip-verification'], True)):
+            with self.subTest(flags=flags), patch.object(note_to_pdf, 'convert_note_to_pdf', return_value=result) as run:
+                self.assertEqual(note_to_pdf.main(['input.note', *flags]), 0)
+                self.assertIs(run.call_args.kwargs['skip_verification'], skip)
+
+    def test_verified_viewing_copy_uses_a_dated_artifact_folder(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
             source=Path(folder)/'source.pdf';make_pdf(source)
-            with patch.object(sys,'argv',['optimize_pdf.py',str(source),'--viewing-copy']),\
+            with patch.object(sys,'argv',['optimize_pdf.py',str(source),'--viewing-copy','--verify']),\
                  patch('batch_workflow._paths_fit', return_value=True),\
                  patch.object(optimizer,'optimize') as run:
                 self.assertEqual(optimizer.main(),0)
+            self.assertFalse(run.call_args.kwargs['skip_verification'])
             destination=run.call_args.args[1]
             self.assertEqual(destination.name,'source.optimized.pdf')
             self.assertRegex(destination.parent.name,r'^source\.optimized-\d{4}-\d{2}-\d{2}$')
@@ -45,7 +61,7 @@ class OptimizerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as folder:
             source = Path(folder)/'source.pdf'
             make_pdf(source)
-            with patch.object(sys,'argv',['optimize_pdf.py',str(source),'--viewing-copy','--skip-verification']), \
+            with patch.object(sys,'argv',['optimize_pdf.py',str(source),'--viewing-copy']), \
                  patch('batch_workflow._paths_fit',return_value=True), \
                  patch.object(optimizer,'optimize') as run:
                 self.assertEqual(optimizer.main(),0)
@@ -63,7 +79,7 @@ class OptimizerTests(unittest.TestCase):
             occupied = source.with_name(f'{stem}.optimized.json')
             occupied.write_bytes(b'existing report')
             with patch.object(sys, 'argv', ['optimize_pdf.py', str(source), '--viewing-copy',
-                                            '--viewing-profile', 'quick']), \
+                                            '--viewing-profile', 'quick', '--verify']), \
                  patch('batch_workflow._paths_fit', side_effect=lambda target, profile: target.parent == source.parent), \
                  patch('batch_workflow.adjacent_output') as allocate, \
                  patch.object(optimizer, 'optimize') as optimize:

@@ -135,7 +135,7 @@ class ParallelBitmapTests(unittest.TestCase):
         for destination, workers, deflater in ((reference, 1, ''), (output, 2, library)):
             with (patch.dict(os.environ, {'PDF_RUST_BITMAP_DEFLATE': deflater, 'PDF_RUST_PACKER': ''}),
                   patch('bitmap_render.render_workers', return_value=workers)):
-                optimize_bitmap(self.source, destination, paper='source', flatten_text=True)
+                optimize_bitmap(self.source, destination, paper='source', flatten_text=True, skip_verification=False)
 
         serial, parallel = (json.loads(path.with_suffix('.json').read_text(encoding='utf-8'))
                             for path in (reference, output))
@@ -174,7 +174,7 @@ class ParallelBitmapTests(unittest.TestCase):
               patch('bitmap_render.render_workers', return_value=2),
               patch('bitmap_study.MAX_DECODED_BYTES', 350_000),
               self.assertRaisesRegex(ValueError, 'total decoded image limit')):
-            optimize_bitmap(self.source, output, paper='source', flatten_text=True)
+            optimize_bitmap(self.source, output, paper='source', flatten_text=True, skip_verification=False)
         self.assertEqual(list(self.root.iterdir()), [self.source])
         self.assertEqual(self.source.read_bytes(), original)
 

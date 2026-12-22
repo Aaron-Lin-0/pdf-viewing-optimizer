@@ -6,7 +6,10 @@ description: "Optimize user-specified vector, bitmap/scanned and mixed PDFs, inc
 # Optimize PDFs
 
 Run the packaged `scripts/optimize_pdf.py` helper locally on attached or
-user-specified PDFs. Use **Direct** for a quick verified viewing copy. Use
+user-specified PDFs. Use **Direct** for a quick viewing copy.
+Viewing copies and BOOX notes skip output verification by default. Report
+these results as unverified. Add `--verify` for requested preservation checks
+or measured comparisons. Use
 **Thorough** when the user asks to measure rendering gains and select a candidate.
 For storage-only requests, use the legacy default mode.
 
@@ -43,7 +46,7 @@ not apply to bitmap mode; never use it as an automatic fallback.
 
    `$skillFolder` is the directory containing this `SKILL.md`. The three path variables should contain actual filesystem paths, not file URLs. The Windows drag-and-drop launcher is unnecessary when invoking the helper directly.
 
-3. Allow verification to finish. Default, OCR-removal and inlining modes require matching page counts, rendered dimensions, and pixel hashes for every page at 144 DPI in PDFium, including annotations and form appearances. Fast handwriting permits its documented edge-shading guard. Viewing-copy profiles use the checks below. Except in opt-in Bitmap mode, page rendering is used for verification and the copy retains vector and image content.
+3. When enabled, allow verification to finish. Default, OCR-removal and inlining modes require matching page counts, rendered dimensions, and pixel hashes for every page at 144 DPI in PDFium, including annotations and form appearances. Fast handwriting permits its documented edge-shading guard. Viewing-copy profiles use the checks below. Except in opt-in Bitmap mode, page rendering is used for verification and the copy retains vector and image content.
 4. In legacy modes, treat a file as successful only after exit code zero and an existing output file. Viewing-copy mode may exit successfully with reports only and status `no improvement`; retain the original in that case. If a file fails, report its error and continue with other requested files. Resolve ordinary path or dependency errors, but do not bypass a visual mismatch, signature restriction, or encryption restriction to force a result.
 
 ## Report
@@ -52,7 +55,7 @@ Link each successful optimized copy and report its original/output sizes, percen
 
 Describe the check as identical rendering at 144 DPI in PDFium, not a guarantee for every renderer, zoom level, or interactive state. Do not promise faster Firefox scrolling: unique handwriting strokes remain, and speed must be measured separately.
 
-## Direct viewing copies
+## Direct viewing copies with verification
 
 Direct needs pypdf 6.10.0, pypdfium2 5.14.0, Pillow 12.3.0, Node.js 22.13+,
 PDF.js 6.4.299, `@napi-rs/canvas` and the bundled qpdf 12.4.2. It runs one
@@ -68,7 +71,7 @@ snapshot proof and hashes, and final checks compare against the original.
 ## Thorough viewing copies
 
 Use an explicit output path in the current deliverables folder and run one document
-at a time. Add `--viewing-copy` without other mode flags. `--parallel-candidates`
+at a time. Add `--viewing-copy --verify` for measured selection. `--parallel-candidates`
 may build independent built-in candidates concurrently when extra RAM and disk
 bandwidth are available; it does not parallelize documents, benchmarks or publication. Keep all bundled helper
 Python files, `pdfjs_benchmark.mjs` and `browser_harness.html` beside the optimizer.

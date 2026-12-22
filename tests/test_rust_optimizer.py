@@ -50,13 +50,18 @@ class RustOptimizerTests(unittest.TestCase):
                     writer.write(stream)
             original_hash = filehash(source)
             env = {**os.environ, 'PDF_PYTHON': sys.executable}
-            command = [str(self.executable), str(source), str(cli), '--expected-source-sha256', original_hash]
+            default = root / 'default.pdf'
+            result = subprocess.run([str(self.executable), str(source), str(default)], env=env,
+                                    capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(default.with_suffix('.json').read_bytes())['status'], 'unverified')
+            command = [str(self.executable), str(source), str(cli), '--verify', '--expected-source-sha256', original_hash]
             result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assert_verified(source, cli, original_hash)
 
             with patch.dict(os.environ, {'PDF_RUST_BACKEND': str(self.library)}):
-                jobs = plan_batch([source], profile='quick', optimizer='adaptive')
+                jobs = plan_batch([source], profile='quick', optimizer='adaptive', skip_verification=False)
                 self.assertEqual(jobs[0].status, 'ready', jobs[0].error)
                 job, = BatchController(jobs).run()
             self.assertEqual(job.status, 'optimized', job.error)
