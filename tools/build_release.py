@@ -15,10 +15,10 @@ PROGRAM=['tools/build_boox_renderer.py','vendor/boox-renderer/README.md','vendor
          'bitmap_study.py','bitmap_eligibility.py','bitmap_render.py','bitmap_preview.py','pdf_runtime.py','quick_lossless.py','lossless_verify.py','rust_optimizer.py',
          'tools/experiment_manifest.py','tools/pdf_characterize.py','tools/revision_pages.py','tools/normalize_boox.py',
          'tools/bitmap_objects.py']
-NOTEBOOK_THEMES = "classic-monograph compact compact-reference latex-default modern-engineering textbook times-academic".split()
+NOTEBOOK_THEMES = "classic-monograph compact compact-reference latex-default modern-engineering textbook times-academic none".split()
 NOTEBOOK_MODULES = "__init__ config localvault_console localvault_converter localvault_figures localvault_latex localvault_notebook localvault_notebook_review localvault_notebook_score localvault_notebook_themes localvault_notebook_vision localvault_ocria_benchmark localvault_ocria_render localvault_utils".split()
 PROGRAM += ["notebook_pdf.py", "notebook_gui.py", "requirements-notebook.txt",
-            "notebook_export/templates/notebook/book.tex.j2"]
+            "notebook_export/templates/notebook/book.tex.j2", "notebook_export/templates/notebook/native.tex.j2"]
 PROGRAM += [f"notebook_export/{name}.py" for name in NOTEBOOK_MODULES]
 PROGRAM += [f"notebook_export/templates/notebook/themes/{name}.yaml" for name in NOTEBOOK_THEMES]
 DOCS=["docs/notebooks.md", "examples/notebook-themes/comparison.png",

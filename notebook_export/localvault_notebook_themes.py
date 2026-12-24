@@ -13,11 +13,12 @@ import yaml
 from .localvault_latex import escape_latex_text, notebook_visible_symbols
 from .localvault_utils import atomic_write_text
 
-BUILTIN_THEMES = ("textbook", "compact", "modern-engineering", "compact-reference", "classic-monograph", "latex-default", "times-academic")
+BUILTIN_THEMES = ("textbook", "compact", "modern-engineering", "compact-reference", "classic-monograph", "latex-default", "times-academic", "none")
 
 PACKAGE_ROOT = Path(__file__).resolve().parent
 DEFAULT_TEMPLATES_DIR = PACKAGE_ROOT / "templates" / "notebook"
 DEFAULT_TEMPLATE_PATH = DEFAULT_TEMPLATES_DIR / "book.tex.j2"
+NATIVE_TEMPLATE_PATH = DEFAULT_TEMPLATES_DIR / "native.tex.j2"
 BUILTIN_THEMES_DIR = DEFAULT_TEMPLATES_DIR / "themes"
 
 _HEX_COLOR_RE = re.compile(r"^#?([0-9A-Fa-f]{6})$")
@@ -127,6 +128,8 @@ class ThemeConfig:
 
     name: str = "textbook"
     description: str = "Balanced academic textbook layout with clean spacing and readable figures."
+    native_defaults: bool = False
+    native_options: tuple[str, ...] = ()
     paper: str = "letterpaper"
     margin: str = "0.8in"
     margin_top: Optional[str] = None
@@ -194,6 +197,15 @@ class ThemeConfig:
             raise ValueError(f"Theme name must be non-empty, got {self.name!r}")
         object.__setattr__(self, "name", self.name.strip())
         object.__setattr__(self, "description", str(self.description or "").strip())
+
+        object.__setattr__(self, "native_defaults", _parse_bool(self.native_defaults, "native_defaults"))
+        if not isinstance(self.native_options, (tuple, list)):
+            raise ValueError("native_options must be a sequence of explicitly overridden fields")
+        opts = tuple(sorted(set(self.native_options)))
+        unsupported = set(opts) - _NATIVE_OPTIONS
+        if unsupported:
+            raise ValueError("Unsupported native theme option(s): " + ", ".join(sorted(unsupported)))
+        object.__setattr__(self, "native_options", opts)
 
         paper_key = str(self.paper or "").strip().lower()
         if paper_key not in _ALLOWED_PAPERS:
@@ -354,6 +366,14 @@ class ThemeConfig:
         return asdict(self)
 
 
+# Only explicit overrides affect native rendering.
+_NATIVE_OPTIONS = frozenset("""
+paper font_size margin margin_top margin_bottom margin_left margin_right
+columns main_font sans_font mono_font math_font math_style heading_family
+figure_sizing figure_max_width figure_max_height figure_width_overrides
+figure_min_fraction figure_source_content_fraction toc toc_depth secnum_depth
+""".split())
+
 _THEME_FIELD_NAMES = frozenset(f.name for f in fields(ThemeConfig))
 
 
@@ -400,6 +420,9 @@ def load_theme(
         if unknown_file_keys:
             raise ValueError(f"Unknown theme option(s) in {custom_path}: {', '.join(unknown_file_keys)}")
         merged.update(custom_data)
+        if merged.get("native_defaults") and "native_options" not in custom_data:
+            requested = set(custom_data) - {"name", "description", "native_defaults"}
+            merged["native_options"] = sorted(set(base_theme.native_options) | requested)
         if "name" not in custom_data:
             merged["name"] = custom_path.stem
 
@@ -417,6 +440,9 @@ def load_theme(
             # Skipping None makes CLI passthrough ergonomic without clobbering preset defaults.
             if value is not None:
                 merged[key] = value
+        if merged.get("native_defaults"):
+            merged["native_options"] = sorted(set(merged.get("native_options", ())) |
+                                               {key for key, value in overrides.items() if value is not None})
 
     return ThemeConfig(**merged)
 
@@ -426,7 +452,11 @@ def save_theme(theme: ThemeConfig, dest_path: Union[str, Path]) -> Path:
     if not isinstance(theme, ThemeConfig):
         raise TypeError(f"Expected ThemeConfig, got {type(theme).__name__}")
     dest = Path(dest_path)
-    content = yaml.safe_dump(theme.to_dict(), sort_keys=False, allow_unicode=True)
+    data = theme.to_dict()
+    if theme.native_defaults:
+        data = {"base": "none", "name": theme.name, "description": theme.description,
+                **{key: data[key] for key in theme.native_options}}
+    content = yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
     atomic_write_text(dest, content)
     return dest
 
@@ -461,7 +491,7 @@ def render_document_tex(
     if not isinstance(resolved_theme, ThemeConfig):
         raise TypeError(f"Expected ThemeConfig or theme name/path, got {type(theme).__name__}")
 
-    tpl_path = Path(template_path) if template_path is not None else DEFAULT_TEMPLATE_PATH
+    tpl_path = Path(template_path) if template_path is not None else (NATIVE_TEMPLATE_PATH if resolved_theme.native_defaults else DEFAULT_TEMPLATE_PATH)
     if not tpl_path.is_file():
         raise FileNotFoundError(f"Notebook LaTeX template not found: {tpl_path}")
 
@@ -501,7 +531,7 @@ def export_editable_template(
     if not isinstance(resolved_theme, ThemeConfig):
         raise TypeError(f"Expected ThemeConfig or theme name/path, got {type(theme).__name__}")
 
-    src_tpl = Path(template_path) if template_path is not None else DEFAULT_TEMPLATE_PATH
+    src_tpl = Path(template_path) if template_path is not None else (NATIVE_TEMPLATE_PATH if resolved_theme.native_defaults else DEFAULT_TEMPLATE_PATH)
     if not src_tpl.is_file():
         raise FileNotFoundError(f"Notebook LaTeX template not found: {src_tpl}")
 

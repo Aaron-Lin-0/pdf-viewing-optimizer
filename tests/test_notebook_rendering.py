@@ -56,7 +56,7 @@ class NotebookRenderingTests(unittest.TestCase):
         from notebook_export import localvault_notebook_themes as themes
         self.assertEqual(set(themes.BUILTIN_THEMES), {
             "textbook", "compact", "modern-engineering", "compact-reference", "classic-monograph",
-            "latex-default", "times-academic"
+            "latex-default", "times-academic", "none"
         })
         for name in ("textbook", "compact", "latex-default"):
             theme = themes.load_theme(name)
@@ -82,6 +82,8 @@ class NotebookRenderingTests(unittest.TestCase):
     def test_theme_family_applies_to_captions_headers_and_toc(self):
         from notebook_export import localvault_notebook_themes as themes
         for name in themes.BUILTIN_THEMES:
+            if name == "none":
+                continue  # Native mode intentionally omits preset styling.
             theme = themes.load_theme(name)
             tex = themes.render_document_tex(theme, title="Sample", body_tex="Body")
             family = "rmfamily" if theme.heading_family == "serif" else "sffamily"
@@ -99,6 +101,56 @@ class NotebookRenderingTests(unittest.TestCase):
                 self.assertIn(token, tex)
         override = themes.load_theme("latex-default", overrides={"heading_family": "sans"})
         self.assertIn("font={small,sf}", themes.render_document_tex(override,title="Notes",body_tex="Body"))
+
+    def test_native_theme_has_no_typography_overrides(self):
+        from notebook_export import localvault_notebook_themes as themes
+        theme = themes.load_theme("none")
+        tex = themes.render_document_tex(theme, title="Example", body_tex="Body")
+        self.assertIn(r"\documentclass{report}", tex)
+        for command in (r"\setmainfont", r"\setmathfont", r"\usepackage{geometry}",
+                        r"\usepackage[fontsize=", r"\captionsetup", r"\titleformat",
+                        r"\linespread", r"\linespread{1.0}", r"\fancyhead",
+                        r"\definecolor", r"\setlist"):
+            self.assertNotIn(command, tex)
+        path = self.root / "theme.yaml"
+        themes.save_theme(theme, path)
+        self.assertEqual(themes.load_theme(path), theme)
+        override = themes.load_theme("none", overrides={"margin": ".75in", "paper": "a4",
+                                                          "font_size": 11, "main_font": "Cambria"})
+        tex = themes.render_document_tex(override, title="Example", body_tex="Body")
+        for command in (r"\documentclass[a4paper]{report}", r"\geometry{margin=.75in}",
+                        r"\usepackage[fontsize=11pt]{fontsize}", r"\setmainfont{Cambria}"):
+            self.assertIn(command, tex)
+        self.assertNotIn(r"\captionsetup", tex)
+        themes.save_theme(override, path)
+        self.assertEqual(themes.load_theme(path), override)
+        self.assertEqual(themes.render_document_tex(themes.load_theme(path), title="Example", body_tex="Body"), tex)
+        template, _ = themes.export_editable_template(self.root/"editable", override)
+        self.assertIn(r"\documentclass", template.read_text(encoding="utf-8"))
+
+    @unittest.skipUnless(shutil.which("xelatex"), "real XeLaTeX required")
+    def test_native_theme_real_pdf_keeps_figures_and_math(self):
+        from notebook_export import localvault_notebook_themes as themes
+        self._make_diagram_png(self.root / "chart.png")
+        body = (r"\chapter{Native chapter}\section{Native section}\sourcemarker{1}"
+                r"\formula{E=mc^2}\lvfigurewidth{chart.png}{A diagram}{1}{0}{0.5}"
+                r"\checkline{Review source} \par More prose.")
+        tex = themes.render_document_tex("none", title="Sample notes", body_tex=body)
+        warnings = []
+        count = nb.compile_book(self.root, tex, warnings)
+        self.assertGreaterEqual(count, 3)
+        self.assertFalse(warnings, warnings)
+        with pdfium.PdfDocument(self.root/"notebook.pdf") as doc:
+            extracted = []
+            for page in doc:
+                text = page.get_textpage()
+                try:
+                    extracted.append(text.get_text_range())
+                finally:
+                    text.close()
+                    page.close()
+        self.assertIn("A diagram", " ".join(extracted))
+        self.assertIn("Review source", " ".join(extracted))
 
     def test_caption_escaped_markup_and_greek_symbols(self):
         cap = lv_latex.notebook_caption_tex("\u03c1<sub>f</sub> & \u03b8 [A] <sup>2</sup> \\input{secret}")

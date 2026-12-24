@@ -1,0 +1,174 @@
+<# Native LaTeX: class defaults, except explicit overrides and content-preservation helpers. #>
+<% set options = theme.native_options %>
+<% if "paper" in options %>
+\documentclass[<< theme.paper >>]{report}
+<% else %>
+\documentclass{report}
+<% endif %>
+<% if "font_size" in options %>
+\usepackage[fontsize=<< theme.font_size_str >>pt]{fontsize}
+<% endif %>
+<% if "margin" in options or "margin_top" in options or "margin_bottom" in options or "margin_left" in options or "margin_right" in options %>
+\usepackage{geometry}
+<% if "margin" in options %>\geometry{margin=<< theme.margin >>}
+<% endif %>
+<% for side in ("top", "bottom", "left", "right") %>
+<% if ("margin_" + side) in options and theme["margin_" + side] %>\geometry{<< side >>=<< theme["margin_" + side] >>}
+<% endif %>
+<% endfor %>
+<% endif %>
+\usepackage{fontspec}
+<% for face in ("main", "sans", "mono") %>
+<% if (face + "_font") in options %>
+\set<< face >>font{<< theme[face + "_font"] >>}<< font_options(theme[face + "_font"]) >>
+<% endif %>
+<% endfor %>
+\usepackage{mathtools,amssymb,cancel}
+<% if "math_font" in options and theme.math_font %>
+\usepackage[math-style=<< theme.math_style >>]{unicode-math}
+\setmathfont{<< theme.math_font >>}
+<% endif %>
+\usepackage{graphicx}
+\usepackage[export]{adjustbox}
+\usepackage{longtable,booktabs,array,calc,multirow,tabularx}
+\usepackage[normalem]{ulem}
+\usepackage{needspace,multicol,etoolbox}
+<% if "heading_family" in options %>
+\usepackage{sectsty}
+\allsectionsfont{<% if theme.heading_family == "sans" %>\sffamily<% else %>\rmfamily<% endif %>}
+\usepackage{caption}
+\captionsetup{font=<% if theme.heading_family == "sans" %>sf<% else %>rm<% endif %>}
+<% else %>
+\usepackage{capt-of}
+<% endif %>
+\setcounter{MaxMatrixCols}{30}
+<% if "toc_depth" in options %>\setcounter{tocdepth}{<< theme.toc_depth >>}
+<% endif %>
+<% if "secnum_depth" in options %>\setcounter{secnumdepth}{<< theme.secnum_depth >>}
+<% endif %>
+\providecommand{\tightlist}{\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}}
+\providecommand{\pandocbounded}[1]{#1}
+\providecommand{\passthrough}[1]{#1}
+\providecommand{\real}[1]{#1}
+\makeatletter
+\patchcmd\longtable{\par}{\if@noskipsec\mbox{}\fi\par}{}{}
+
+<% if use_outer_multicol %>
+\newif\iflv@mc@ragged
+<% if theme.ragged_right or use_outer_multicol %>
+\lv@mc@raggedtrue
+<% else %>
+\lv@mc@raggedfalse
+<% endif %>
+\newcommand{\lv@resume@multicols}[1]{%
+  \begin{multicols}{#1}
+  
+}
+
+\newif\iflv@lt@inmulticol
+\BeforeBeginEnvironment{longtable}{%
+  \def\lv@mc@name{multicols}%
+  \ifx\@currenvir\lv@mc@name
+    \global\lv@lt@inmulticoltrue
+    \xdef\lv@lt@cols{\the\col@number}%
+    \end{multicols}%
+  \else
+    \global\lv@lt@inmulticolfalse
+  \fi
+}
+\AfterEndEnvironment{longtable}{%
+  \iflv@lt@inmulticol
+    \global\lv@lt@inmulticolfalse
+    \lv@resume@multicols{\lv@lt@cols}%
+  \fi
+}
+
+\newcommand{\lvwideblock}[1]{%
+  \def\lv@mc@name{multicols}%
+  \ifx\@currenvir\lv@mc@name
+    \xdef\lv@wb@cols{\the\col@number}%
+    \end{multicols}%
+    #1%
+    \lv@resume@multicols{\lv@wb@cols}%
+  \else
+    #1%
+  \fi
+}
+
+\NewCommandCopy{\lv@orig@chapter}{\chapter}
+\RenewDocumentCommand{\chapter}{s o m}{%
+  \def\lv@mc@name{multicols}%
+  \ifx\@currenvir\lv@mc@name
+    \xdef\lv@ch@cols{\the\col@number}%
+    \end{multicols}%
+    <% if not theme.chapter_clearpage %>\IfBooleanTF{#1}{}{\Needspace{7\baselineskip}}<% endif %>
+    \IfBooleanTF{#1}{\lv@orig@chapter*{#3}}{\IfNoValueTF{#2}{\lv@orig@chapter{#3}}{\lv@orig@chapter[#2]{#3}}}%
+    \lv@resume@multicols{\lv@ch@cols}%
+  \else
+    <% if not theme.chapter_clearpage %>\IfBooleanTF{#1}{}{\Needspace{7\baselineskip}}<% endif %>
+    \IfBooleanTF{#1}{\lv@orig@chapter*{#3}}{\IfNoValueTF{#2}{\lv@orig@chapter{#3}}{\lv@orig@chapter[#2]{#3}}}%
+  \fi
+}
+<% else %>
+\newcommand{\lvwideblock}[1]{#1}
+<% if not theme.chapter_clearpage %>
+\NewCommandCopy{\lv@orig@chapter}{\chapter}
+\RenewDocumentCommand{\chapter}{s o m}{%
+  \IfBooleanTF{#1}{}{\Needspace{7\baselineskip}}%
+  \IfBooleanTF{#1}{\lv@orig@chapter*{#3}}{\IfNoValueTF{#2}{\lv@orig@chapter{#3}}{\lv@orig@chapter[#2]{#3}}}%
+}
+<% endif %>
+<% endif %>
+
+
+% Preserve source-page targets, uncertainty notices and bounded original figures.
+\newcommand{\sourcemarker}[1]{\par\noindent\hypertarget{source-#1}{}\textit{Source p.~#1}\par\nopagebreak}
+\newcommand{\lv@figurewidth}{<< theme.figure_max_width >>}
+\newsavebox{\lv@figbox}
+\newcommand{\lvfigure}[4]{%
+  \par
+  \sbox{\lv@figbox}{\begin{minipage}{\linewidth}\centering
+    \includegraphics[max width=\lv@figurewidth,max height=<< theme.figure_max_height >>,keepaspectratio]{#1}%
+    \if\relax\detokenize{#2}\relax
+      \if\relax\detokenize{#3}\relax\else\par\hyperlink{source-#3}{Original diagram (Source p.~#3)}\fi
+    \else
+      \captionof{figure}[#2]{#2\if\relax\detokenize{#3}\relax\else\space(\protect\hyperlink{source-#3}{Source p.~#3})\fi}%
+    \fi
+    \ifstrequal{#4}{0}{}{\par\textbf{Uncertain crop:} Verify boundaries and labels against the original source.}
+  \end{minipage}}%
+  \Needspace{\dimexpr\ht\lv@figbox+\dp\lv@figbox\relax}
+  \noindent\usebox{\lv@figbox}\par
+}
+\newlength{\lv@figurelimit}
+\newlength{\lv@figuretarget}
+\newcommand{\lvfigurewidth}[5]{%
+  \begingroup
+  \setlength{\lv@figurelimit}{<< theme.figure_max_width >>}%
+  \setlength{\lv@figuretarget}{#5\linewidth}%
+  \ifdim\lv@figuretarget<\lv@figurelimit\setlength{\lv@figurelimit}{\lv@figuretarget}\fi
+  \renewcommand{\lv@figurewidth}{\lv@figurelimit}%
+  \lvfigure{#1}{#2}{#3}{#4}%
+  \endgroup
+}
+\newcommand{\formula}[1]{\[\adjustbox{max width=\linewidth}{\(\displaystyle #1\)}\]}
+\newcommand{\checkline}[1]{\par\noindent\textbf{Check source:} #1\par}
+\makeatother
+<< extra_preamble >>
+\usepackage[unicode,hidelinks,bookmarksopen]{hyperref}
+\usepackage{bookmark}
+\begin{document}
+\title{<< title >>}
+\author{}
+\date{}
+\maketitle
+<% if theme.toc %>
+\tableofcontents
+<% endif %>
+<% if use_outer_multicol %>
+\begin{multicols}{<< theme.columns >>}
+<% endif %>
+<< body_tex >>
+<% if use_outer_multicol %>
+\end{multicols}
+<% endif %>
+\end{document}

@@ -75,7 +75,7 @@ Compare signs, subscripts, exponents, units, tables, reading order, captions, di
 
 ## Customizing the output
 
-See the seven [theme examples](../examples/notebook-themes/comparison.png). textbook is default; compact is condensed; modern-engineering uses STIX; compact-reference uses Times-like Termes; classic-monograph uses New Computer Modern; latex-default resembles standard LaTeX; times-academic is full-size Times-like typography.
+See the [styled theme examples](../examples/notebook-themes/comparison.png). textbook is default; compact is condensed; modern-engineering uses STIX; compact-reference uses Times-like Termes; classic-monograph uses New Computer Modern; latex-default resembles standard LaTeX; times-academic is full-size Times-like typography. **none** uses the native LaTeX report class (10pt defaults, default paper and margins, standard headings, captions, lists, page numbering and fonts). It preserves source links, bounded figures and transcription warnings without decorative styling. Select none in the GUI or use --theme none; explicit CLI font, paper, margin, column, heading and figure-sizing overrides still apply. For a custom native theme, start YAML with base: none and list only the desired overrides; unsupported style-preset settings are rejected rather than silently applied. A title page and contents are standard report class output.
 
 ~~~powershell
 & ".\Create LaTeX Notebook.cmd" --from-cache "./exports/notes" --render-only --theme times-academic --figure-sizing proportional --font-size 11 --margin 0.75in --preview-pages 1-3 --export-template --output "./exports/notes-times"
@@ -135,6 +135,7 @@ Pass --figure-overrides edits.json on the OCRia/digital rerender. Bounds are lef
 - [compact](../examples/notebook-themes/compact.pdf)
 - [compact-reference](../examples/notebook-themes/compact-reference.pdf)
 - [latex-default](../examples/notebook-themes/latex-default.pdf)
+- [none (native LaTeX)](../examples/notebook-themes/none.pdf)
 - [modern-engineering](../examples/notebook-themes/modern-engineering.pdf)
 - [textbook](../examples/notebook-themes/textbook.pdf)
 - [times-academic](../examples/notebook-themes/times-academic.pdf)
