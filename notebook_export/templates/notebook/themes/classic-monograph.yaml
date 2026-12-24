@@ -1,0 +1,58 @@
+name: classic-monograph
+description: Classic mathematics monograph with New Computer Modern Book fonts.
+paper: letterpaper
+margin: 0.85in
+margin_top: null
+margin_bottom: null
+margin_left: null
+margin_right: null
+headheight: 22pt
+headsep: 14pt
+footskip: 26pt
+font_size: 10.5
+line_spread: 1.1
+main_font: NewCM10-Book.otf
+sans_font: NewCMSans10-Book.otf
+mono_font: NewCMMono10-Book.otf
+ragged_right: false
+parindent: 0pt
+parskip: 4.5pt
+abovedisplayskip: 7pt
+belowdisplayskip: 7pt
+formula_vspace: 5pt
+list_tight: false
+list_itemsep: 2.5pt
+list_topsep: 4pt
+columns: 1
+column_sep: 18pt
+chapter_clearpage: true
+chapter_style: display
+section_needspace: 7\baselineskip
+subsection_needspace: 5\baselineskip
+subsubsection_needspace: 4\baselineskip
+section_before_skip: 14pt plus 4pt minus 2pt
+section_after_skip: 5pt plus 2pt
+subsection_before_skip: 10pt plus 3pt minus 1pt
+subsection_after_skip: 3.5pt plus 1pt
+toc: true
+toc_clearpage: true
+toc_depth: 2
+secnum_depth: 2
+running_headers: true
+header_rule_width: 0.4pt
+figure_max_width: 0.76\linewidth
+figure_max_height: 0.36\textheight
+figure_vspace: 6pt
+figure_frame: false
+table_vspace: 6pt
+table_array_stretch: 1.15
+source_marker_style: pill
+accent_color: 24364A
+ink_color: 1A242F
+muted_color: 52606D
+rule_color: CBD5E1
+badge_bg_color: F1F5F9
+warn_bg_color: FEF3C7
+warn_border_color: B45309
+math_style: TeX
+math_font: NewCMMath-Book.otf

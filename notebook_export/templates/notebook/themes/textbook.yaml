@@ -1,0 +1,56 @@
+name: textbook
+description: Balanced academic textbook layout with generous whitespace, running headers, and crisp figure framing.
+paper: letterpaper
+margin: 0.8in
+margin_top: null
+margin_bottom: null
+margin_left: null
+margin_right: null
+headheight: 22pt
+headsep: 14pt
+footskip: 26pt
+font_size: 10.5
+line_spread: 1.12
+main_font: Cambria
+sans_font: Calibri
+mono_font: Consolas
+ragged_right: false
+parindent: 0pt
+parskip: 4.5pt
+abovedisplayskip: 7pt
+belowdisplayskip: 7pt
+formula_vspace: 5pt
+list_tight: false
+list_itemsep: 2.5pt
+list_topsep: 4pt
+columns: 1
+column_sep: 18pt
+chapter_clearpage: true
+chapter_style: display
+section_needspace: 7\baselineskip
+subsection_needspace: 5\baselineskip
+subsubsection_needspace: 4\baselineskip
+section_before_skip: 14pt plus 4pt minus 2pt
+section_after_skip: 5pt plus 2pt
+subsection_before_skip: 10pt plus 3pt minus 1pt
+subsection_after_skip: 3.5pt plus 1pt
+toc: true
+toc_clearpage: true
+toc_depth: 2
+secnum_depth: 2
+running_headers: true
+header_rule_width: 0.4pt
+figure_max_width: 0.82\linewidth
+figure_max_height: 0.42\textheight
+figure_vspace: 6pt
+figure_frame: true
+table_vspace: 6pt
+table_array_stretch: 1.15
+source_marker_style: pill
+accent_color: 006D71
+ink_color: 1A242F
+muted_color: 5A6B7C
+rule_color: D0DCE3
+badge_bg_color: F1F6F8
+warn_bg_color: FFF8E7
+warn_border_color: C27803
