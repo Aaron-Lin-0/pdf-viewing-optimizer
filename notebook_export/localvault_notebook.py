@@ -1,10 +1,9 @@
 """Compile one PDF (or cached OCR bundle) as a structured localVault notebook."""
 import argparse
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, closing
 from dataclasses import dataclass, field
 import html
 import json
-import os
 from pathlib import Path
 import re
 import shutil
@@ -12,10 +11,8 @@ import statistics
 import subprocess
 import sys
 import tempfile
-import time
 from typing import Any, Optional
 
-import httpx
 from PIL import Image
 import pypdfium2 as pdfium
 
@@ -785,45 +782,6 @@ def extract_digital_pages(
     return pages
 
 
-def _make_vision_fallback(client=None):
-    """Return a single-page bbox locator for --figure-fallback vision, or None if unreachable."""
-    figs_api = _get_figures_api()
-    from .localvault_notebook_vision import image_part
-
-    def locate(page_num: int, page_img: Image.Image, marker) -> Optional[tuple[float, float, float, float]]:
-        prompt = (
-            f"Locate ONLY the diagram/figure '{marker.caption}' ({marker.kind}) on page {page_num}. "
-            'Return ONLY JSON {"bbox":[x0,y0,x1,y1]} using 0..1000 top-left coordinates.'
-        )
-        content = [{"type": "text", "text": prompt}, image_part(page_img)]
-        try:
-            if client is not None:
-                ans = client.complete(content, {}, sampling=config.NOTEBOOK_OUTLINE_SAMPLING)
-            else:
-                url = f"http://127.0.0.1:{config.NOTEBOOK_PORT}/v1/chat/completions"
-                with httpx.Client(trust_env=False, timeout=120, follow_redirects=False) as http:
-                    resp = http.post(
-                        url,
-                        json={
-                            "model": config.NOTEBOOK_MODEL,
-                            "temperature": 0.0,
-                            "max_tokens": 512,
-                            "messages": [{"role": "user", "content": content}],
-                        },
-                    )
-                    resp.raise_for_status()
-                    raw = resp.json()["choices"][0]["message"]["content"].strip()
-                    raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.S)
-                    ans = json.loads(raw)
-            if isinstance(ans, dict) and "bbox" in ans:
-                return figs_api.validate_norm_box(ans["bbox"])
-        except Exception:
-            return None
-        return None
-
-    return locate
-
-
 def build_sources(
     folder,
     title,
@@ -1289,7 +1247,7 @@ def build(
     client=None,
     view="tiled",
     preset="current",
-    engine="qwen",
+    engine="auto",
     from_trial=None,
     from_cache=None,
     render_only=False,
@@ -1382,6 +1340,10 @@ def build(
             )
         return
 
+    if engine not in ("auto", "digital", "ocria") or client is not None or figure_fallback != "none":
+        raise ValueError("Live notebook extraction supports only digital PDF or OCRia; use render-only for old bundles.")
+    if verify or layout_aware or preset != "current" or view != "tiled":
+        raise ValueError("Live notebook extraction uses digital or OCRia provider settings.")
     if source is None:
         raise ValueError("Select a PDF file or pass --from-cache")
     source = source.resolve(strict=True)
@@ -1403,8 +1365,6 @@ def build(
                 figs_api.is_digital_page(probe_doc[idx - 1]) for idx in selected
             ):
                 effective_engine = "digital"
-            elif client is not None or layout_aware or verify or view != "tiled" or preset != "current":
-                effective_engine = "qwen"
             else:
                 effective_engine = "ocria"
 
@@ -1412,8 +1372,6 @@ def build(
     if effective_engine == "ocria":
         from . import localvault_ocria_benchmark as ocria
 
-        if verify or layout_aware or preset != "current" or view != "tiled":
-            raise ValueError("OCRia uses provider settings. Omit Qwen-specific options.")
         if not shutil.which("pandoc"):
             raise ValueError("Install Pandoc for OCRia notebook export.")
         with pdfium.PdfDocument(source) as probe_doc:
@@ -1430,9 +1388,6 @@ def build(
     if effective_engine != "ocria" and (ocria_slots != "auto" or ocria_mtp != 4):
         raise ValueError("OCRia slots/MTP settings require the OCRia engine")
     if plan:
-        if effective_engine == "qwen":
-            print(console.info(f"Qwen Vision: {config.NOTEBOOK_MODEL} on localhost:{config.NOTEBOOK_PORT}. "
-                               "Plan does not start or probe the model."))
         if effective_engine == "ocria":
             print(console.info(f"OCRia: {spec['slots']} slot(s), MTP {spec['mtp']}, "
                                f"{spec['context_size']} total context, {spec['max_tokens']} max output per page"))
@@ -1453,8 +1408,6 @@ def build(
     if not acquire_run_lock(lock):
         raise RuntimeError(f"Another run is working on {source.name}")
     try:
-        if effective_engine == "qwen":
-            client = client or NotebookClient(cache)
         with pdfium.PdfDocument(source) as doc:
             doc.init_forms()
             available = range(1, len(doc) + 1)
@@ -1469,38 +1422,7 @@ def build(
 
                 pages = ocria.extract_pages(source, doc, numbers, cache, spec)
                 outline = source_outline(doc, numbers, source.stem)
-            else:
-                pages = extract_notebook_pages(
-                    source,
-                    doc,
-                    numbers,
-                    cache,
-                    client,
-                    verify=False if verify == "smart" else verify,
-                    layout_aware=layout_aware,
-                    view=view,
-                    preset=preset,
-                )
-                print(console.info("Planning chapters and sections across pages"), flush=True)
-                outline = plan_outline(pages, client)
-            review_stats = None
-            if effective_engine == "qwen" and verify == "smart":
-                from .localvault_notebook_review import review
-
-                review_stats = review(pages, outline, doc, client, view)
-            engine_meta = (
-                spec
-                if effective_engine == "ocria"
-                else {"digital": True}
-                if effective_engine == "digital"
-                else {
-                    "model": config.NOTEBOOK_MODEL,
-                    "view": view,
-                    "preset": preset,
-                    "sampling": config.NOTEBOOK_PRESETS[preset],
-                }
-            )
-            v_fallback = _make_vision_fallback(client) if figure_fallback == "vision" else None
+            engine_meta = spec if effective_engine == "ocria" else {"digital": True}
             _stage_compile_and_publish(
                 destination=destination,
                 title=source.stem,
@@ -1517,7 +1439,7 @@ def build(
                 figure_overrides=figure_overrides,
                 figure_fallback=figure_fallback,
                 page_images=None,
-                vision_fallback=v_fallback,
+                vision_fallback=None,
                 diag_dir=cache,
                 review_extra={
                     "source": str(source),
@@ -1525,9 +1447,9 @@ def build(
                     "source_sha256": digest,
                     "engine": effective_engine,
                     **engine_meta,
-                    "verified_crops": bool(verify),
-                    "verification_mode": verify if isinstance(verify, str) else "full" if verify else "off",
-                    "chapter_review": review_stats,
+                    "verified_crops": False,
+                    "verification_mode": "off",
+                    "chapter_review": None,
                 },
                 source_check=(source, digest),
             )
@@ -1535,102 +1457,15 @@ def build(
         release_run_lock(lock)
 
 
-@contextmanager
-def local_server(start, image_limit=4096, *, profile_file=None, model=None, log_path=None):
-    """Reuse a matching endpoint, and only stop a process this command launched."""
-    if not start:
-        yield
-        return
-    home = config.POLYSTRATA_HOME
-    url = f"http://127.0.0.1:{config.NOTEBOOK_PORT}"
-    with httpx.Client(trust_env=False, timeout=5) as http:
-        def ready():
-            try:
-                status = http.get(url + "/health").raise_for_status().json()
-            except httpx.ConnectError:
-                return False
-            if status.get("service") != "strata" or status.get("model") != (model or config.NOTEBOOK_MODEL):
-                raise RuntimeError(f"Unexpected service on {url}")
-            return status.get("loaded")
-
-        if ready():
-            if image_limit > 4096:
-                raise RuntimeError("Stop the existing server first so the larger image budget can be applied.")
-            yield
-            return
-        if not home or os.name != "nt":
-            raise RuntimeError("Set POLYSTRATA_HOME on Windows or run an existing local server.")
-        processes = subprocess.check_output(["tasklist", "/fo", "csv", "/nh"], text=True, errors="replace")
-        if re.search(
-            r'^"(ansys|fluent|cortex|workbench|runwb|strata-poly|llama-server|rustingstrata|ollama|mapdl|cfx|icem|meshing|mpi)',
-            processes,
-            re.I | re.M,
-        ):
-            raise RuntimeError("A solver or model is active. Wait until it is idle.")
-        free = subprocess.check_output(
-            ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"], text=True
-        )
-        if int(free.splitlines()[0]) < 6400:
-            raise RuntimeError("Need 6400 MiB free on GPU 0 to start ISTA Vision.")
-        terminal = home / "terminal"
-        profile = terminal / "profiles" / "qwen4-ud-iq4-xs"
-        cfg = json.loads(
-            (profile / (profile_file or config.CHAPTER_QWEN_PROFILES["ista"])).read_text(encoding="utf-8-sig")
-        )
-        cfg.update(
-            port=config.NOTEBOOK_PORT,
-            reasoning_effort="low",
-            vram_elastic=True,
-            log=str(log_path or config.NOTEBOOK_OUTPUT / "server.log"),
-        )
-        cfg["vision"].update(gpu=True, elastic=True, max_tokens=image_limit)
-        config.NOTEBOOK_OUTPUT.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "notebook.json"
-            atomic_write_json(path, cfg)
-            cmd = [
-                str(terminal / ".venv/Scripts/python.exe"),
-                "-B",
-                "serve/server.py",
-                "--engine",
-                "strata",
-                "--config",
-                str(path),
-                "--host",
-                "127.0.0.1",
-                "--port",
-                str(config.NOTEBOOK_PORT),
-            ]
-            proc = subprocess.Popen(cmd, cwd=profile)
-            try:
-                for _ in range(150):
-                    time.sleep(2)
-                    if proc.poll() is not None:
-                        raise RuntimeError("PolyStrata exited during startup")
-                    if ready():
-                        break
-                else:
-                    raise TimeoutError("PolyStrata startup timed out")
-                yield
-            finally:
-                if proc.poll() is None:
-                    try:
-                        http.post(url + "/unload?wait=15", json={}, timeout=25)
-                    except httpx.HTTPError:
-                        pass
-                    proc.terminate()
-                    proc.wait(timeout=20)
-
-
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", nargs="?", type=Path)
-    parser.add_argument("--engine", choices=("auto", "qwen", "ocria", "digital"), default="auto")
+    parser.add_argument("--engine", choices=("auto", "ocria", "digital"), default="auto")
     parser.add_argument("--plan", action="store_true", help="Check files and page selection without inference")
     parser.add_argument("--from-trial", type=Path, help="Rebuild selected OCRia trial pages offline")
-    parser.add_argument("--from-cache", type=Path, help="Render from cached OCRia/Qwen/trial/E2E folder offline")
+    parser.add_argument("--from-cache", type=Path, help="Render from a completed notebook or compatible legacy cache offline")
     parser.add_argument("--render-only", "--retypeset", action="store_true", dest="render_only",
                         help="Re-render from cached transcription/output dir without LLM calls")
     parser.add_argument("--pages", help="One-based range such as 1-3 or 5-")
@@ -1653,44 +1488,24 @@ def main():
     parser.add_argument("--figure-sizing", choices=("bounded", "proportional"), help="Override figure sizing based on source width")
     parser.add_argument("--figure-mode", choices=("auto", "deterministic", "markers", "appendix"), default="auto",
                         help="Figure localization mode")
-    parser.add_argument("--figure-fallback", choices=("none", "vision"), default="none",
-                        help="Optional targeted single-page vision fallback for uncertain diagrams")
     parser.add_argument("--localize-figures", action="store_true",
                         help="Opt-in structured figure localization during OCRia extraction")
     parser.add_argument("--ocria-slots", choices=("auto", "1", "2"), default=None,
                         help="OCRia concurrency (default auto: 1 for one page, 2 for multiple)")
     parser.add_argument("--ocria-mtp", type=int, choices=range(9), default=None,
                         help="OCRia native MTP draft tokens (default 4; 0 disables)")
-    parser.add_argument("--view", choices=config.NOTEBOOK_VIEWS, default="tiled")
-    parser.add_argument("--preset", choices=config.NOTEBOOK_PRESETS, default="current")
-    parser.add_argument("--layout-aware", action="store_true",
-                        help="Respect sheet boundaries and one- or two-column layouts")
-    checks = parser.add_mutually_exclusive_group()
-    checks.add_argument("--verify-smart", action="store_const", dest="verify", const="smart",
-                        help="Audit chapter text, then visually recheck only flagged pages")
-    checks.add_argument("--verify", action="store_true", help="Check each crop separately with high reasoning")
-    checks.add_argument("--verify-fast", action="store_const", dest="verify", const="fast",
-                        help="Check up to three neighboring crops together with low reasoning")
-    parser.add_argument("--start-server", action="store_true", help="Start the local Windows PolyStrata profile if needed")
     args = parser.parse_args()
     print("Study transcription only. Check text, equations and figures against the original PDF.")
     if args.render_only and not (args.source or args.from_cache or args.from_trial):
         parser.error("Select a PDF or cache bundle for render-only")
 
-    if args.start_server and args.engine == "auto":
-        args.engine = "qwen"
     if args.source is None and not (args.from_cache or args.from_trial or args.render_only):
         parser.error("Provide a source PDF or --from-cache / --render-only.")
     if args.from_trial and args.engine not in ("auto", "ocria"):
         parser.error("--from-trial requires --engine ocria or auto")
-    if args.engine == "ocria" and (
-        args.start_server or args.verify or args.layout_aware or args.view != "tiled" or args.preset != "current"
-    ):
-        parser.error("OCRia manages llama-server and uses fixed provider settings. Omit Qwen options.")
-
     offline = bool(args.from_cache or args.from_trial or args.render_only)
     if args.ocria_slots is not None or args.ocria_mtp is not None:
-        if offline or args.engine in ("qwen", "digital") or args.start_server:
+        if offline or args.engine == "digital":
             parser.error("OCRia inference options require a live OCRia source PDF")
         if args.engine == "auto":
             args.engine = "ocria"
@@ -1700,7 +1515,6 @@ def main():
         else (args.from_cache or args.from_trial).name
     )
     suffix = "-" + re.sub(r"[^0-9-]", "_", args.pages) if args.pages else ""
-    suffix += "-layout" if args.layout_aware else ""
     if args.engine != "auto":
         suffix += "-" + args.engine
     if args.ocria_slots is not None:
@@ -1709,9 +1523,6 @@ def main():
         suffix += "-mtp" + str(args.ocria_mtp)
     if args.theme and args.theme != "textbook":
         suffix += "-" + args.theme
-    suffix += "-" + args.view if args.view != "tiled" else ""
-    suffix += "-" + args.preset if args.preset != "current" else ""
-    suffix += {True: "-verified", "fast": "-fast", "smart": "-smart"}.get(args.verify, "")
 
     if args.output is not None:
         dest = args.output
@@ -1729,40 +1540,28 @@ def main():
         theme_overrides.update({f"margin_{side}": args.margin
                                 for side in ("top", "bottom", "left", "right")})
 
-    should_start_server = (
-        args.start_server
-        and not args.plan
-        and not offline
-        and args.engine in ("auto", "qwen")
-    )
     try:
-        with local_server(should_start_server, config.NOTEBOOK_VIEWS[args.view]):
-            build(
-                args.source,
-                dest,
-                page_spec=args.pages,
-                verify=args.verify,
-                layout_aware=args.layout_aware,
-                view=args.view,
-                preset=args.preset,
-                engine=args.engine,
-                from_trial=args.from_trial,
-                from_cache=args.from_cache,
-                render_only=args.render_only,
-                theme=args.theme,
-                theme_config=args.theme_config,
-                theme_overrides=theme_overrides,
-                template_path=args.template,
-                export_template=args.export_template,
-                preview_pages=args.preview_pages,
-                figure_mode=args.figure_mode,
-                figure_overrides=args.figure_overrides,
-                figure_fallback=args.figure_fallback,
-                localize_figures=args.localize_figures,
-                ocria_slots=args.ocria_slots or "auto",
-                ocria_mtp=4 if args.ocria_mtp is None else args.ocria_mtp,
-                plan=args.plan,
-            )
+        build(
+            args.source,
+            dest,
+            page_spec=args.pages,
+            engine=args.engine,
+            from_trial=args.from_trial,
+            from_cache=args.from_cache,
+            render_only=args.render_only,
+            theme=args.theme,
+            theme_config=args.theme_config,
+            theme_overrides=theme_overrides,
+            template_path=args.template,
+            export_template=args.export_template,
+            preview_pages=args.preview_pages,
+            figure_mode=args.figure_mode,
+            figure_overrides=args.figure_overrides,
+            localize_figures=args.localize_figures,
+            ocria_slots=args.ocria_slots or "auto",
+            ocria_mtp=4 if args.ocria_mtp is None else args.ocria_mtp,
+            plan=args.plan,
+        )
     except KeyboardInterrupt:
         parser.exit(130, "Interrupted. Rerun to resume from cached pages.\n")
     except Exception as exc:

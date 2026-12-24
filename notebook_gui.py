@@ -1,5 +1,6 @@
 """Separate notebook settings. Launch the CLI in its own progress console."""
 from pathlib import Path
+import os
 import subprocess
 import threading
 import sys
@@ -11,6 +12,8 @@ ROOT = Path(__file__).resolve().parent
 
 def notebook_args(settings):
     engine = settings["engine"]
+    if engine not in ("auto", "digital", "ocria", "render-only"):
+        raise ValueError("Choose Auto, Digital, OCRia or Render-only.")
     offline = engine == "render-only"
     source = Path(settings["source"])
     if not settings["source"] or not (source.is_dir() if offline else source.is_file()):
@@ -23,8 +26,6 @@ def notebook_args(settings):
             args.extend(["--" + key, settings[key]])
     if engine == "ocria":
         args.extend(["--ocria-slots", settings["slots"], "--ocria-mtp", settings["mtp"]])
-    if engine == "qwen" and settings.get("start"):
-        args.append("--start-server")
     return args
 
 
@@ -39,7 +40,7 @@ def show_notebook(parent):
     controls, values = {}, {}
     themes = sorted(p.stem for p in (ROOT / "notebook_export/templates/notebook/themes").glob("*.yaml"))
     fields = [
-        ("engine", "Engine", ("auto", "digital", "ocria", "qwen", "render-only")),
+        ("engine", "Engine", ("auto", "digital", "ocria", "render-only")),
         ("source", "PDF or bundle", None), ("output", "New folder", None),
         ("pages", "Pages (blank for all)", None),
         ("theme", "Theme", ["textbook"] + [t for t in themes if t != "textbook"]),
@@ -60,7 +61,7 @@ def show_notebook(parent):
         if path:
             values[key].set(path)
             if key == "source":
-                values["output"].set(str(Path(path).with_name(Path(path).stem + "-notebook")))
+                values["output"].set(str(Path(os.getenv("NOTEBOOK_OUTPUT", Path.home() / "Notebooks")) / (Path(path).stem + "-notebook")))
 
     for row, (key, label, choices) in enumerate(fields, 1):
         ttk.Label(panel, text=label).grid(row=row, column=0, sticky="w", pady=4)
@@ -71,26 +72,21 @@ def show_notebook(parent):
         widget.grid(row=row, column=1, sticky="ew", padx=8)
         if key in ("source", "output", "figure-overrides"):
             ttk.Button(panel, text="Browse…", command=lambda k=key: browse(k)).grid(row=row, column=2)
-    values["start"] = tk.BooleanVar(window)
-    start = ttk.Checkbutton(panel, text="Start managed Qwen server", variable=values["start"])
-    start.grid(row=10, column=1, sticky="w", padx=8)
-
     def update_engine(*_):
         engine = values["engine"].get()
         for key in ("slots", "mtp"):
             controls[key].configure(state="readonly" if engine == "ocria" else "disabled")
-        start.configure(state="normal" if engine == "qwen" else "disabled")
 
     values["engine"].trace_add("write", update_engine)
     update_engine()
     status = tk.StringVar(window, "Auto can start OCRia for scans. Use digital to avoid inference.")
-    ttk.Label(panel, textvariable=status, wraplength=510).grid(row=11, columnspan=3, sticky="w", pady=10)
+    ttk.Label(panel, textvariable=status, wraplength=510).grid(row=10, columnspan=3, sticky="w", pady=10)
     actions = ttk.Frame(panel)
-    actions.grid(row=12, columnspan=3, sticky="e")
+    actions.grid(row=11, columnspan=3, sticky="e")
 
     def run(plan):
         try:
-            args = notebook_args({k: v.get().strip() if k != "start" else v.get() for k, v in values.items()})
+            args = notebook_args({k: v.get().strip() for k, v in values.items()})
             process = subprocess.Popen([sys.executable, "-X", "utf8", "-u", str(ROOT / "notebook_pdf.py"),
                                         *args, *(["--plan"] if plan else [])],
                                        creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),

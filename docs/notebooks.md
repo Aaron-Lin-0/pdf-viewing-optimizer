@@ -10,10 +10,9 @@ In **Create Viewing Copies**, select **LaTeX notebook…**. Pick one PDF or choo
 | --- | --- | --- |
 | Reflow a born-digital PDF, preserving original charts | notebook_pdf.py --engine digital | None |
 | Typeset scanned or handwritten notes | notebook_pdf.py --engine ocria | OCRia only |
-| Complex equation/layout handling, optional model review | notebook_pdf.py --engine qwen | Qwen Vision |
 | Change typography or fix figures in a completed notebook | notebook_pdf.py --from-cache DIR --render-only | None |
 
-The default CLI engine auto selects digital if all selected pages pass the native-page heuristic. Otherwise Qwen-specific view, preset, layout or verification options (or an injected client) select Qwen; otherwise it selects OCRia. Explicit selection is preferable for comparisons. A digital PDF can still contain raster photos or scans, and its reading order may be incorrect.
+The default CLI engine auto selects digital if all selected pages pass the native-page heuristic. Otherwise it selects OCRia, the only live OCR engine. Explicit selection is preferable for comparisons. A digital PDF can still contain raster photos or scans, and its reading order may be incorrect.
 
 ## Prerequisites
 
@@ -28,11 +27,9 @@ $env:NOTEBOOK_OUTPUT = "$HOME/Notebooks"
 $env:OCRIA_MODEL_DIR = "$HOME/models"
 $env:OCRIA_SERVER = "$HOME/models/llama-server.exe"
 $env:OCRIA_PROMPT = "$HOME/models/ocria-prompt.txt"
-$env:POLYSTRATA_HOME = "$HOME/PolyStrata"
-$env:NOTEBOOK_PORT = "18087"
 ~~~
 
-Qwen requires a local PolyStrata Vision endpoint; managed startup is Windows-specific and expects configured local profiles. Existing endpoints must be vision-capable and use the correct image-token budget. Explicit digital mode doesn't need any model server. Do not overlap inference servers on an 8 GB GPU.
+Explicit digital mode does not need a model server. OCRia is managed locally; do not overlap inference servers on an 8 GB GPU. The GUI suggests a fresh subfolder under NOTEBOOK_OUTPUT.
 
 ## Run examples
 
@@ -41,12 +38,11 @@ Qwen requires a local PolyStrata Vision endpoint; managed startup is Windows-spe
 & ".\Create LaTeX Notebook.cmd" "./slides.pdf" --engine digital --pages 1-3 --output "./exports/slides"
 & ".\Create LaTeX Notebook.cmd" "./notes.pdf" --engine ocria --pages 22-26 --plan
 & ".\Create LaTeX Notebook.cmd" "./notes.pdf" --engine ocria --pages 22-26 --theme times-academic --output "./exports/notes"
-& ".\Create LaTeX Notebook.cmd" "./equations.pdf" --engine qwen --layout-aware --verify-fast --start-server --pages 1-2 --output "./exports/equations"
 ~~~
 
 Page numbers are one-based PDF positions; 5- means page 5 onward. Plan mode does not start inference. Use a fresh destination. Interrupted runs can reuse valid page checkpoints.
 
-OCRia uses a single page rendered at 300 DPI initially and downsampled to the provider pixel budget; with provider prompt, greedy first pass and thinking off. It guards against loops/truncation, retains raw Markdown, and uses Pandoc/XeLaTeX with source outline/bookmarks. No second model reviews the transcription. The notebook defaults to native MTP4, automatically two slots when multiple source pages are selected and one slot for one page. Each page is still a separate image/prompt. Use --ocria-slots auto/1/2 and --ocria-mtp 0–8 (0 disables MTP). The two-slot server allocates 49,152 total context and caps each first attempt at 16,384 output tokens; single-slot uses 32,768 context and 24,576 output tokens. Truncated, incomplete or transport-failed parallel pages retry with a single slot and full first-attempt budget; successful pages are kept. Per-page review records actual slot count and MTP. Different inference profiles get separate checkpoint directories. For offline retypesetting choose the completed notebook bundle, particularly when multiple cached profiles exist. Qwen uses structured rows, target overview/detail or whole-page view, neighboring selected pages and an outline stage. Its verification flags are optional and incompatible with explicit OCRia. Digital uses text/geometry without inference; native math/read order still needs review.
+OCRia uses a single page rendered at 300 DPI initially and downsampled to the provider pixel budget; with provider prompt, greedy first pass and thinking off. It guards against loops/truncation, retains raw Markdown, and uses Pandoc/XeLaTeX with source outline/bookmarks. No second model reviews the transcription. The notebook defaults to native MTP4, automatically two slots when multiple source pages are selected and one slot for one page. Each page is still a separate image/prompt. Use --ocria-slots auto/1/2 and --ocria-mtp 0–8 (0 disables MTP). The two-slot server allocates 49,152 total context and caps each first attempt at 16,384 output tokens; single-slot uses 32,768 context and 24,576 output tokens. Truncated, incomplete or transport-failed parallel pages retry with a single slot and full first-attempt budget; successful pages are kept. Per-page review records actual slot count and MTP. Different inference profiles get separate checkpoint directories. For offline retypesetting choose the completed notebook bundle, particularly when multiple cached profiles exist. Digital uses text/geometry without inference; native math/read order still needs review.
 
 ## Long-run progress, failures and recovery
 
@@ -60,7 +56,7 @@ If interrupted before final export, rerun the same command. If a PDF was already
 
 ## Offline compatibility
 
-Use `--from-cache DIR --render-only` with a LocalVault review bundle, an export-report folder, a Qwen pages directory or a single OCRia profile. Supply the PDF as a positional argument if it moved. A recorded hash must match. Old bundles without a digest cannot establish provenance. Verify those manually before reusing them. Pass a fresh output directory even after a partial export. For legacy trial folders use `--from-trial DIR`. Offline runs reject vision fallback.
+Use `--from-cache DIR --render-only` with a LocalVault review bundle, an export-report folder, a compatible legacy structured-pages directory or a single OCRia profile. Supply the PDF as a positional argument if it moved. A recorded hash must match. Old bundles without a digest cannot establish provenance. Verify those manually before reusing them. Pass a fresh output directory even after a partial export. For legacy trial folders use `--from-trial DIR`. No model inference occurs during offline rendering.
 
 ## Outputs and review
 
@@ -113,7 +109,7 @@ Pass --theme-config PATH and optionally --template PATH. CLI overrides win; --ma
 
 Scans use original raster regions instead of generated diagrams. Digital uses original PDF geometry and clipped PDF assets, retaining vector paths/text wherever the source contains them. Embedded raster imagery remains raster. **PDF clipping is not redaction**: hidden objects beyond the crop can still exist and may be extractable.
 
-Default sizing is bounded by global width/height. Opt-in proportional sizing for OCRia/digital uses source figure width relative to estimated usable source width and applies minimum/global constraints; aspect ratio is preserved. Compatible adjacent crops can be paired with matching short display labels, but intervening prose or uncertainty prevents pairing. Qwen structured figure rows don't yet use the same proportional pairing path. The result is reflow, not exact source layout.
+Default sizing is bounded by global width/height. Opt-in proportional sizing for OCRia/digital uses source figure width relative to estimated usable source width and applies minimum/global constraints; aspect ratio is preserved. Compatible adjacent crops can be paired with matching short display labels, but intervening prose or uncertainty prevents pairing. Legacy structured figure rows do not yet use the same proportional pairing path. The result is reflow, not exact source layout.
 
 Figure modes: auto (default), deterministic, markers and appendix. Appendix retains original-page context rather than inline resolved crops. The opt-in OCRia localization prompt is experimental and did not yield valid model boxes in the matched test. Vision fallback is an explicit extra model-assisted step, not offline rendering.
 

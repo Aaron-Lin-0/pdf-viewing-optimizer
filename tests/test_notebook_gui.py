@@ -18,7 +18,8 @@ class NotebookDialogTests(unittest.TestCase):
             self.assertEqual(args[-4:], ["--ocria-slots", "auto", "--ocria-mtp", "4"])
             self.assertNotIn("--start-server", args)
             settings.update(engine="qwen")
-            self.assertIn("--start-server", notebook_args(settings))
+            with self.assertRaisesRegex(ValueError, "Choose Auto"):
+                notebook_args(settings)
             settings.update(engine="render-only", source=str(root))
             offline = notebook_args(settings)
             self.assertEqual(offline[:3], ["--from-cache", str(root), "--render-only"])

@@ -135,23 +135,11 @@ class NotebookTests(unittest.TestCase):
         self.assertIsNone(vision.latex("math", r"\input{secret}"))
         self.assertIsNotNone(vision.latex("math", r"\begin{cases}x&y\\a&b\end{cases}"))
 
-    @unittest.skipUnless(shutil.which("xelatex"), "XeLaTeX required")
-    def test_end_to_end_with_local_model_stub(self):
-        self.client.complete.side_effect = [*self.rows, self.outline]
+    def test_live_qwen_and_injected_model_rejected(self):
         destination = self.root / "book"
-        with patch.object(vision, "render", side_effect=lambda page, **kw: Image.new("RGB",(320,400),"blue")):
+        with self.assertRaisesRegex(ValueError, "only digital PDF or OCRia"):
+            nb.build(self.source, destination, engine="qwen")
+        with self.assertRaisesRegex(ValueError, "only digital PDF or OCRia"):
             nb.build(self.source, destination, client=self.client)
-        with nb.pdfium.PdfDocument(destination / "notebook.pdf") as doc:
-            self.assertEqual(len(doc), 3)
-            bookmarks = [b.get_title() for b in doc.get_toc()]
-            self.assertEqual(bookmarks, ["Mechanics","Energy","States","Thermodynamics","Heat"])
-            with nb.closing(doc[0]) as toc, nb.closing(toc.get_textpage()) as text:
-                self.assertIn("Thermodynamics", text.get_text_bounded())
-        self.assertTrue((destination / "figure-3-2.png").exists())
-        review = json.loads((destination / "review.json").read_text(encoding="utf-8"))
-        self.assertEqual(review["outline"]["2"], {})
-        md = (destination / "notebook.md").read_text(encoding="utf-8")
-        self.assertIn("x_2=x_1+2", md)
-        self.assertIn("[Energy](#section-1)", md)
-        with self.assertRaises(FileExistsError):
-            nb.build(self.source, destination, client=self.client)
+        self.client.complete.assert_not_called()
+        self.assertFalse(destination.exists())
