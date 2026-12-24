@@ -3,7 +3,6 @@ from contextlib import closing, contextmanager
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 import hashlib
 import json
-from pathlib import Path
 import re
 import socket
 import subprocess
@@ -20,8 +19,6 @@ from .localvault_utils import safe_load_json_cache
 from .localvault_notebook_vision import image_part
 from .localvault_utils import atomic_write_json, atomic_write_text, compute_content_hash
 
-CACHE = Path(__file__).parent / ".localvault_cache"
-VIEWS = ("single-8k", "single-16k")
 MATH = re.compile(r"(?<!\\)\$\$(.+?)(?<!\\)\$\$|(?<!\\)\$([^$\n]+?)(?<!\\)\$", re.S)
 _LV_FIGURE_COMMENT_RE = re.compile(r"<!--\s*lv-figure\s*:.*?-->", re.I | re.S)
 # https://huggingface.co/prithivMLmods/OCRia-1-GGUF

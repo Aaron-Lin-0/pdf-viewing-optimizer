@@ -24,6 +24,8 @@ the implementation plans and history. The [design](design.md) governs
 production acceptance, and the [comparison guide](comparison.md) governs the
 separate research runner.
 
+**Independent opt-in notebook work.** [Study transcription](notebooks.md) has its own CLI, settings and review bundle. Keep it outside viewing-copy acceptance and beta counts. Next check the packaged Windows dialog and model startup on a configured machine. Before changing packing, extend the adjacent-figure fixture in `tests/test_notebook_rendering.py` with tall pairs and long captions near page boundaries. Inspect rendered pages for splitting, overflow and excess space across themes. Keep source-relative sizing explicit.
+
 1. **Qualify the Windows beta.** Bitmap is the first choice for supported PDFs
    primarily read at normal zoom. Direct is the default when fidelity and
    interactive features must survive. Exercise setup, review, cancel, run and

@@ -15,7 +15,15 @@ PROGRAM=['tools/build_boox_renderer.py','vendor/boox-renderer/README.md','vendor
          'bitmap_study.py','bitmap_eligibility.py','bitmap_render.py','bitmap_preview.py','pdf_runtime.py','quick_lossless.py','lossless_verify.py','rust_optimizer.py',
          'tools/experiment_manifest.py','tools/pdf_characterize.py','tools/revision_pages.py','tools/normalize_boox.py',
          'tools/bitmap_objects.py']
-DOCS=['docs/boox-note-handoff.md','docs/adr-batch-workflow.md','docs/audit-repair-walkthrough.md','docs/comparison.md',
+NOTEBOOK_THEMES = "classic-monograph compact compact-reference latex-default modern-engineering textbook times-academic".split()
+NOTEBOOK_MODULES = "__init__ config localvault_console localvault_converter localvault_figures localvault_latex localvault_notebook localvault_notebook_review localvault_notebook_score localvault_notebook_themes localvault_notebook_vision localvault_ocria_benchmark localvault_ocria_render localvault_utils".split()
+PROGRAM += ["notebook_pdf.py", "notebook_gui.py", "requirements-notebook.txt",
+            "notebook_export/templates/notebook/book.tex.j2"]
+PROGRAM += [f"notebook_export/{name}.py" for name in NOTEBOOK_MODULES]
+PROGRAM += [f"notebook_export/templates/notebook/themes/{name}.yaml" for name in NOTEBOOK_THEMES]
+DOCS=["docs/notebooks.md", "examples/notebook-themes/comparison.png",
+      *[f"examples/notebook-themes/{theme}.{ext}" for theme in NOTEBOOK_THEMES for ext in ("pdf", "png")],
+      'docs/boox-note-handoff.md','docs/adr-batch-workflow.md','docs/audit-repair-walkthrough.md','docs/comparison.md',
       'docs/overnight-benchmark.md',
       'docs/design.md','docs/optimizer-comparison-handoff.md','docs/quick-lossless-plan.md',
       'docs/release-v0.2.0.md','docs/roadmap.md','docs/testing.md',
@@ -44,20 +52,20 @@ def build(destination):
         skill=staged/'optimize-pdfs'
         shutil.copytree(ROOT/'skill',skill)
         (skill/'scripts').mkdir()
-        for name in PROGRAM+QPDF:
+        for name in PROGRAM+QPDF+['requirements.txt']:
             target=skill/'scripts'/name;target.parent.mkdir(parents=True,exist_ok=True)
             shutil.copyfile(ROOT/name,target)
         with zipfile.ZipFile(archive_path) as archive:
             if set(archive.namelist())!=set(files):raise ValueError('Release file list mismatch.')
             for name in files:
                 if archive.read(name)!=(ROOT/name).read_bytes():raise ValueError(f'ZIP mismatch: {name}')
-        for name in PROGRAM+QPDF:
+        for name in PROGRAM+QPDF+['requirements.txt']:
             if (skill/'scripts'/name).read_bytes()!=(ROOT/name).read_bytes():raise ValueError(f'Skill mismatch: {name}')
         (staged/'file-hashes.json').write_text(json.dumps({name:hashlib.sha256((ROOT/name).read_bytes()).hexdigest()
                                                        for name in files},indent=2)+'\n',encoding='utf-8')
         if destination.exists():raise FileExistsError('Release folder appeared during packaging.')
         staged.rename(destination)
-    print(f'Verified {len(files)} ZIP members and {len(PROGRAM)+len(QPDF)} skill runtime files: {destination}')
+    print(f'Verified {len(files)} ZIP members and {len(PROGRAM)+len(QPDF)+1} skill runtime files: {destination}')
 
 
 if __name__=='__main__':

@@ -514,13 +514,13 @@ def load_cached_source(
     if cached is None or not cached.pages:
         raise ValueError(f"Could not find cached notebook pages under {path}")
 
-    # Resolve source PDF and validate hash if explicit source PDF was supplied.
+    # Older flat page caches used the parent directory as their only digest.
+    if not cached.sha256 and path.name in ("ocria", "pages") and re.fullmatch(r"[0-9a-f]{64}", path.parent.name):
+        cached.sha256 = path.parent.name
     if source_pdf is not None:
         resolved_src = Path(source_pdf).resolve()
-        if resolved_src.is_file() and cached.sha256:
-            actual_sha = compute_content_hash(resolved_src)
-            if actual_sha != cached.sha256:
-                raise ValueError(f"Cached bundle SHA-256 does not match {resolved_src.name}")
+        if not resolved_src.is_file():
+            raise FileNotFoundError(resolved_src)
         cached.source_pdf = resolved_src
         cached.title = resolved_src.stem
     elif cached.source_pdf is not None and not cached.source_pdf.is_file():
@@ -528,6 +528,12 @@ def load_cached_source(
         cached.title = cached.source_pdf.stem
         cached.source_pdf = None
 
+    if cached.source_pdf:
+        digest = compute_content_hash(cached.source_pdf)
+        if not digest or (cached.sha256 and digest != cached.sha256):
+            raise ValueError("Cached source SHA-256 mismatch")
+        check_source_pdf(cached.source_pdf)
+        cached.sha256 = digest
     if page_spec:
         available = sorted(cached.pages)
         selected = sorted(select_page_numbers(available, page_spec))
@@ -1308,22 +1314,17 @@ def build(
         raise ValueError("XeLaTeX is required")
 
     themes_api = _get_themes_api()
-    theme_source = theme_config
-    if theme_source is None and render_only and destination.exists() and (destination / "theme.yaml").is_file() and theme is None:
-        theme_source = destination / "theme.yaml"
-    resolved_theme = themes_api.load_theme(theme_source or theme or "textbook", overrides=theme_overrides)
-    if template_path is None and render_only and destination.exists() and (destination / "book.tex.j2").is_file():
-        template_path = destination / "book.tex.j2"
+    resolved_theme = themes_api.load_theme(theme_config or theme or "textbook", overrides=theme_overrides)
 
     cache_source = from_cache or from_trial
     if render_only and cache_source is None:
         if source is not None and Path(source).is_dir():
             cache_source = Path(source)
             source = None
-        elif destination.exists():
-            cache_source = destination
         elif source is not None and Path(source).is_file():
             src_hash = compute_content_hash(Path(source).resolve())
+            if not src_hash:
+                raise OSError(f"Cannot read {source}")
             cache_source = config.NOTEBOOK_OUTPUT / ".localvault_cache" / src_hash
 
     if render_only and cache_source is None:
@@ -1349,15 +1350,9 @@ def build(
             raise ValueError("Install Pandoc for Markdown/OCRia notebook export.")
         with ExitStack() as stack:
             doc = None
-            if cached.source_pdf is not None and cached.source_pdf.is_file():
-                check_source_pdf(cached.source_pdf)
-                digest = compute_content_hash(cached.source_pdf)
-                if not digest or (cached.sha256 and cached.sha256 != digest):
-                    raise ValueError("Cached source SHA-256 mismatch")
-                cached.sha256 = digest
+            if cached.source_pdf is not None:
                 doc = stack.enter_context(pdfium.PdfDocument(cached.source_pdf))
                 doc.init_forms()
-            v_fallback = _make_vision_fallback(client) if figure_fallback == "vision" else None
             _stage_compile_and_publish(
                 destination=destination,
                 title=cached.title,
@@ -1375,7 +1370,7 @@ def build(
                 figure_overrides=figure_overrides,
                 figure_fallback=figure_fallback,
                 page_images=cached.page_images,
-                vision_fallback=v_fallback,
+                vision_fallback=None,
                 diag_dir=destination.parent,
                 review_extra={
                     "source": str(cached.source_pdf) if cached.source_pdf else "",
@@ -1435,6 +1430,9 @@ def build(
     if effective_engine != "ocria" and (ocria_slots != "auto" or ocria_mtp != 4):
         raise ValueError("OCRia slots/MTP settings require the OCRia engine")
     if plan:
+        if effective_engine == "qwen":
+            print(console.info(f"Qwen Vision: {config.NOTEBOOK_MODEL} on localhost:{config.NOTEBOOK_PORT}. "
+                               "Plan does not start or probe the model."))
         if effective_engine == "ocria":
             print(console.info(f"OCRia: {spec['slots']} slot(s), MTP {spec['mtp']}, "
                                f"{spec['context_size']} total context, {spec['max_tokens']} max output per page"))
@@ -1679,6 +1677,8 @@ def main():
     if args.render_only and not (args.source or args.from_cache or args.from_trial):
         parser.error("Select a PDF or cache bundle for render-only")
 
+    if args.start_server and args.engine == "auto":
+        args.engine = "qwen"
     if args.source is None and not (args.from_cache or args.from_trial or args.render_only):
         parser.error("Provide a source PDF or --from-cache / --render-only.")
     if args.from_trial and args.engine not in ("auto", "ocria"):

@@ -6,6 +6,8 @@ Supports vector, bitmap/scanned and mixed PDFs. BOOX handwriting has dedicated o
 
 Original files and existing output/report files are never overwritten. No personal PDFs are included in this repository; tests generate their own fixtures.
 
+For editable study notes, choose **LaTeX notebook…** or run `Create LaTeX Notebook.cmd` with a PDF and options. This separate [optional notebook workflow](docs/notebooks.md) reflows text and figures. Check every transcription against the original. Viewing-copy verification does not apply.
+
 ## Start here on Windows
 
 1. Download the Windows ZIP from [GitHub Releases](https://github.com/Aaron-Lin-0/pdf-viewing-optimizer/releases) and choose **Extract All**. Use the README in the extracted ZIP for that release's controls and options.

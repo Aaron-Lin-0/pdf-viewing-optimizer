@@ -437,7 +437,12 @@ def main(initial_paths=()):
     resource_text=tk.StringVar()
 
     details_button=ttk.Button(header,text='Show details')
-    details_button.grid(row=0,column=2,sticky='e')
+    def open_notebook():
+        from notebook_gui import show_notebook
+        show_notebook(root)
+
+    ttk.Button(header, text='LaTeX notebook…', command=open_notebook).grid(row=0, column=2, padx=8)
+    details_button.grid(row=0,column=3,sticky='e')
     details=ttk.Frame(frame,padding=(12,9),style='Card.TFrame')
     details.columnconfigure(1,weight=1);details.rowconfigure(0,weight=1)
     detail_controls=ttk.Frame(details)

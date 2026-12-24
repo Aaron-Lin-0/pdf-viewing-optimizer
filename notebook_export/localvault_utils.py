@@ -41,7 +41,7 @@ def safe_load_json_cache(cache_path: Path, cache_type: str = "cache",
     files are treated as cache misses.
 
     Malformed JSON, invalid encoding, and non-object values are logged and
-    removed so the next run can re-derive the cache.
+    left untouched so offline bundles remain read-only.
 
     `logger` is optional and duck-typed (expects a `.cache_corrupt(path,
     msg)` method) so this module has no hard dependency on localvault_logger.py
@@ -61,10 +61,6 @@ def safe_load_json_cache(cache_path: Path, cache_type: str = "cache",
                 logger.cache_corrupt(str(cache_path), str(e))
             except Exception:
                 pass
-        try:
-            cache_path.unlink()
-        except OSError:
-            pass
         return None
     except OSError as e:
         if logger is not None:
