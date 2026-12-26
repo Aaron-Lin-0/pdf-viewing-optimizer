@@ -170,6 +170,20 @@ def variable(s):
     return bool(re.fullmatch(SYMBOL, s) and (not s.startswith("\\") or s[1:].split("_")[0] in GREEK))
 
 
+# Scalar quotient notation is a single unknown, not a product like d*p/d*x.
+# Operator-only forms and mixed derivatives need a separate product rule.
+PARTIAL = re.compile(
+    r"\\frac\s*\{\s*\\partial\b\s*(?:\^(\{2\}|2))?\s*("+SYMBOL+r")\s*\}"
+    r"\s*\{\s*\\partial\b\s*("+SYMBOL+r")\s*(?:\^(\{2\}|2))?\s*\}"
+)
+
+
+def derivative_key(match):
+    if bool(match[1]) != bool(match[4]):
+        raise Unsupported("inconsistent partial derivative order")
+    return f"partial:{2 if match[1] else 1}:{canon(match[2])}:{canon(match[3])}"
+
+
 class Parser:
     def __init__(self, text, units, issues):
         self.units, self.issues, self.symbols = units, issues, set()
@@ -190,6 +204,15 @@ class Parser:
             self.symbols.add(name)
             return token+(m[2] or "")
 
+        def partial(m):
+            name = derivative_key(m)
+            token = chr(0xe000+len(self.special))
+            dim = dimensions(units.get(canon(m[2])), units.get(canon(m[3])), -2 if m[1] else -1)
+            self.special[token] = Rational({(name,): F(1)}, ONE), dim
+            self.symbols.add(name)
+            return token
+
+        text = PARTIAL.sub(partial, text)
         text = re.sub(r"\\(sin|cos|tan)\b(\^(?:\d|\{\d\}))?\s*("+SYMBOL+r")", trig, text)
         self.tokens = TOKEN.findall(UNIT.sub(convert, text))
         if not self.tokens or len(self.tokens) > 120:
@@ -477,6 +500,8 @@ def analyze(texts, declarations=None):
                     units[name] = q[1]
                     row["checks"].append("unit assignment")
                 expressions, symbols = [], set()
+                quotient = PARTIAL.fullmatch(parts[0])
+                derivative = derivative_key(quotient) if quotient else None
                 for pos, part in enumerate(parts):
                     if pos == 1 and q and q[1] is not None:
                         expressions.append((constant(q[0]), q[1]))
@@ -524,13 +549,20 @@ def analyze(texts, declarations=None):
                                 issues.append("Numerical substitution disagrees with the equality.")
                         except KeyError:
                             pass
+                if derivative and prior and prior.get("gradient") == derivative:
+                    row["checks"].append("adjacent gradient signs")
+                    old, new = prior["gradient_rhs"], expressions[1][0]
+                    if old.top and not (old+new).top:
+                        issues.append("The same partial derivative has opposite signs on adjacent lines. "
+                                      "Check for a dropped minus or reversed coordinate.")
                 if (previous is not None and len(parts) == 2 and prior and len(symbols) >= 2
                         and prior.get("symbols") == symbols and name and prior.get("name") != name
                         and "numerator" in prior and not q):
                     row["checks"].append("adjacent rearrangement")
                     if not proportional(prior["numerator"], previous):
                         issues.append("Adjacent equations use the same symbols but are not simple rearrangements.")
-                prior = dict(right=expressions[-1][0], symbols=symbols, name=name, numerator=previous)
+                prior = dict(right=expressions[-1][0], symbols=symbols, name=name, numerator=previous,
+                             gradient=derivative, gradient_rhs=expressions[1][0])
                 if name and q:
                     values[name] = q[0]
                 elif name and len(parts) == 2 and not symbols - {name} and not any(
@@ -554,5 +586,7 @@ def analyze(texts, declarations=None):
             prior = None
             row["status"] = "unsupported"
             row["reason"] = str(exc)
+            if "inconsistent partial derivative order" in str(exc):
+                issues.append("Partial derivative order differs between numerator and denominator.")
         row["issues"] = list(dict.fromkeys(issues))
     return result

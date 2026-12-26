@@ -61,3 +61,23 @@ class MathTests(unittest.TestCase):
         rows = analyze([r"V_1=30\text{ kph }\hat{i}", r"V_2=10\text{ kph }\hat{i}",
                         r"W=V_1-V_2=40\text{ kph }\hat{i}"])
         self.assertIn("Numerical substitution", str(rows[2]["issues"]))
+
+    def test_partial_dimensions_order_and_sign_reversal(self):
+        units = {"q":"kg", "t":"s", "v":"m/s"}
+        good, bad, order = analyze([
+            r"\frac{\partial q}{\partial t}=2\mathrm{kg/s}",
+            r"\frac{\partial^2 q}{\partial t^2}=v",
+            r"\frac{\partial^{2} q}{\partial t}=b"], units)
+        self.assertEqual(good["checks"], ["dimensions"])
+        self.assertIn("incompatible", str(bad["issues"]))
+        self.assertIn("order differs", str(order["issues"]))
+        a = r"\frac{\partial T}{\partial y}=(T_2-T_1)/h"
+        b = r"\frac{\partial T}{\partial y}=(T_1-T_2)/h=k"
+        self.assertIn("opposite signs", str(analyze([a,b])[-1]["issues"]))
+        self.assertFalse(analyze([a,b.replace("partial y","partial x")])[-1]["issues"])
+        self.assertFalse(analyze([a,a])[-1]["issues"])
+        self.assertIn("opposite signs", str(analyze([b,a])[-1]["issues"]))
+        second = analyze([r"\frac{\partial^{2} q}{\partial t^2}=v"], units)[0]
+        self.assertIn("incompatible", str(second["issues"]))
+        bad = analyze([r"\frac{\partial^{2 q}{\partial t^2}=v"])[0]
+        self.assertEqual(bad["status"],"unsupported")
