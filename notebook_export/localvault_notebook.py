@@ -1125,6 +1125,57 @@ def check_source_pdf(path):
             raise ValueError("Signed PDFs are unsupported")
 
 
+def review_flags(pages, figures, tex):
+    """Compare transcription representations. These hints cannot establish OCR accuracy."""
+    from .localvault_figures import extract_figure_markers
+    from .localvault_ocria_benchmark import MATH
+
+    flags = {}
+    seen = {}
+    for number, entry in pages.items():
+        issues = []
+        raw = entry.get("raw_markdown", "")
+        rows = entry.get("rows", [])
+        if entry.get("incomplete"):
+            issues.append("Incomplete transcription. Retry this page.")
+        if not raw.strip() and not any(row.get("value", "").strip() for row in rows):
+            issues.append("No transcription. Check for omitted content.")
+        if "raw_markdown" in entry:
+            math = [m[1] or m[2] for m in MATH.finditer(raw)]
+            recorded = [r["value"] for r in rows if r.get("kind") == "math"]
+            remainder = MATH.sub(" ", raw)
+            if re.search(r"(?<!\\)\$", remainder) or any(
+                    raw.count(left) != raw.count(right) for left, right in ((r"\[", r"\]"), (r"\(", r"\)"))):
+                issues.append("Check unmatched math delimiters.")
+            if len(math) != len(recorded):
+                issues.append("Equation counts differ between Markdown and saved blocks. Check segmentation.")
+            if any(re.search(r"(?<!\\)[_^]\s*(?:$|[}_^]|\{\s*\})", expr)
+                   or expr.count("{") != expr.count("}") for expr in math + recorded):
+                issues.append("Check missing subscripts, superscripts or braces.")
+            for token, label in (("_", "subscript"), ("^", "superscript")):
+                if sum(x.count(token) for x in math) != sum(x.count(token) for x in recorded):
+                    issues.append(f"Check {label} differences between Markdown and saved blocks.")
+            lines = [line.strip() for line in raw.splitlines() if line.strip()]
+            if any(a == b and len(a.split()) >= 4 for a, b in zip(lines, lines[1:])):
+                issues.append("Repeated consecutive lines. Check for duplicate content.")
+            key = " ".join(raw.split())
+            if key and key in seen:
+                issues.append(f"Same transcription as source page {seen[key]}. Check page boundaries.")
+            seen.setdefault(key, number)
+            markers = extract_figure_markers(raw, number)
+            assets = figures.get(str(number), [])
+            if len(markers) != len(assets):
+                issues.append("Figure count differs from source markers. Check captions and segmentation.")
+            for asset in assets:
+                if not asset["caption"].strip() or asset["uncertain"] or asset["page"] != number:
+                    issues.append(f"Check crop and caption for {asset['figure_id']}.")
+            if f"% OCRIA FALLBACK {number}\n" in tex:
+                issues.append("Literal fallback. Compare equations and figures with the source.")
+        if issues:
+            flags[str(number)] = issues
+    return flags
+
+
 def _stage_compile_and_publish(
     *,
     destination: Path,
@@ -1203,12 +1254,15 @@ def _stage_compile_and_publish(
                 raise RuntimeError("Source changed during export. Rerun with the updated PDF.")
         if preview_pages:
             _render_preview_pages(folder / "notebook.pdf", folder / "preview", preview_pages, count)
+        flags = review_flags(pages, fig_report, (folder / "notebook.tex").read_text(encoding="utf-8"))
         atomic_write_json(
             folder / "review.json",
             {
                 **review_extra,
                 "derivative": "study-transcription",
                 "verified": False,
+                "ocr_accuracy": "not measured",
+                "review_flags_by_source_page": flags,
                 "theme": resolved_theme.name,
                 "figure_mode": figure_mode,
                 "figures": fig_report,
@@ -1230,6 +1284,7 @@ def _stage_compile_and_publish(
             ("Source pages", len(pages)),
             ("Chapters", sum("chapter" in row for row in outline.values())),
             ("Output pages", count),
+            ("Pages flagged for review", len(flags)),
             ("Warnings", len(warnings) + sum(len(p["warnings"]) for p in pages.values())),
             ("PDF", str(destination / "notebook.pdf")),
         ],

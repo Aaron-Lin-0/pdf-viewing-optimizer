@@ -37,6 +37,21 @@ class NotebookTests(unittest.TestCase):
                         {"page":2,"chapter":None,"section":None},
                         {"page":3,"chapter":"Thermodynamics","section":"Heat"}]
 
+    def test_review_flags_are_page_specific_and_leave_transcription_untouched(self):
+        raw = "One repeated line here\nOne repeated line here\n\n$x_{}$ and $y\n![drawing: sample]"
+        entry = {"raw_markdown": raw, "rows": [{"kind": "math", "value": "x^2"},
+                                               {"kind": "math", "value": "y"}]}
+        pages = {3: entry, 5: entry, 6: {"incomplete": True},
+                 8: {"raw_markdown": r"Price \$5. $x_i^2$", "rows": [{"kind": "math", "value": "x_i^2"}]}}
+        flags = nb.review_flags(pages, {}, "% OCRIA FALLBACK 3\n")
+        for term in ("delimiters", "Equation counts", "subscript", "superscript", "Repeated",
+                     "Figure count", "Literal fallback"):
+            self.assertIn(term, " ".join(flags["3"]))
+        self.assertIn("source page 3", " ".join(flags["5"]))
+        self.assertIn("Incomplete", " ".join(flags["6"]))
+        self.assertNotIn("8", flags)
+        self.assertEqual(entry["raw_markdown"], raw)
+
     def test_neighbors_and_resume(self):
         self.client.complete.side_effect = [self.rows[0], RuntimeError("interrupted")]
         with nb.pdfium.PdfDocument(self.source) as doc, patch.object(

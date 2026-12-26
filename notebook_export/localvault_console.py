@@ -58,6 +58,11 @@ def _supports_color() -> bool:
 _COLOR = _supports_color()
 _PLAIN_SYMBOLS = os.getenv("LOCALVAULT_PLAIN_SYMBOLS", "").strip().lower() in ("1", "true", "yes")
 
+try:
+    "╭─✓⚠".encode(getattr(sys.stdout, "encoding", None) or "utf-8")
+except UnicodeEncodeError:
+    _PLAIN_SYMBOLS = True
+
 _CODES = {
     "reset": "\033[0m", "bold": "\033[1m", "dim": "\033[2m",
     "red": "\033[31m", "green": "\033[32m", "yellow": "\033[33m",

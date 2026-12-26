@@ -674,6 +674,8 @@ Plane & Spacing \\
         self.assertNotRegex(md, r"(?m)^#+\s+731$")
         self.assertTrue(list((out_dir / "assets").glob("fig-p1-*")))
         review = json.loads((out_dir / "review.json").read_text(encoding="utf-8"))
+        self.assertEqual(review["ocr_accuracy"], "not measured")
+        self.assertIsInstance(review["review_flags_by_source_page"], dict)
         self.assertEqual(review["engine"], "digital")
         self.assertFalse(review["verified"])
         self.assertEqual(review["source_sha256"], hashlib.sha256(digital_pdf.read_bytes()).hexdigest())

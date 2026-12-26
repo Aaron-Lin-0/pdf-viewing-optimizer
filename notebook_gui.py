@@ -209,6 +209,9 @@ def show_notebook(parent):
             try:
                 report = json.loads((destination / "review.json").read_text(encoding="utf-8"))
                 missing = [n for n, p in report["pages"].items() if p.get("incomplete")]
+                flagged = report.get("review_flags_by_source_page", {})
+                if flagged:
+                    status.set(f"Check {len(flagged)} flagged source page(s) in Review. OCR accuracy is unmeasured.")
                 if missing:
                     status.set("Incomplete source pages: " + ", ".join(missing) + ". Retry in a new folder.")
             except (OSError, ValueError, KeyError, AttributeError):
