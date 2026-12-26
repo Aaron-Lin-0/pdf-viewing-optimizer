@@ -216,3 +216,14 @@ class EvidenceTests(unittest.TestCase):
         ambiguous = [dict(expression=r"V_1^2=x+y", issues=[]) for _ in range(2)]
         equation_review.align_readings(ambiguous, [reading])
         self.assertFalse(any("alternatives" in row for row in ambiguous))
+
+    def test_second_model_cannot_resolve_a_conflict(self):
+        region = {"bbox":[120,20,750,340], "markdown":r"$$p=\frac{A}{rt}$$"}
+        verdict = {"bbox":region["bbox"], "verdict":"match", "reason":"Same",
+                   "candidate_sha256":accuracy.fingerprint(region["markdown"])}
+        page = {"detail_readings":[region], "verifier":{"readings":[verdict]}}
+        notes = accuracy.verifier_notes(r"$$p=\frac{A}{r^2}$$", page)
+        self.assertIn("Conflicting readings", notes[0])
+        self.assertFalse(accuracy.verifier_notes(region["markdown"], page))
+        verdict["candidate_sha256"] = "0"*64
+        self.assertIn("cannot be bound", accuracy.verifier_notes(region["markdown"],page)[0])

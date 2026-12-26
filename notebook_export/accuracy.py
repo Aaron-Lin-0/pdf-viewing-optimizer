@@ -108,6 +108,32 @@ def compare_readings(raw, regions):
             "shared_distinct": len(full.keys() & other.keys())}
 
 
+def verifier_notes(raw, entry):
+    """A verifier judges a crop candidate, never the entire draft or the correctness of the math."""
+    candidates = entry.get("detail_readings", []) + entry.get("region_readings", [])
+    notes = []
+    for verdict in entry.get("verifier", {}).get("readings", []):
+        box = verdict.get("bbox")
+        digest = verdict.get("candidate_sha256")
+        matches = [item for item in candidates if item.get("bbox") == box
+                   and (not digest or fingerprint(item["markdown"]) == digest)]
+        if len(matches) != 1:
+            notes.append(f"Independent verdict at {box} cannot be bound to a unique crop. Review manually.")
+            continue
+        if verdict["verdict"] != "match":
+            notes.append(f"Independent crop reading at {box}: {verdict['verdict']}. {verdict['reason'][:240]}")
+            continue
+        # A match can still be wrong. Surface the contrary evidence even if the
+        # second model confidently approved the crop, including on old bundles.
+        differences = compare_readings(raw, matches)["region_only"]
+        changed_words = compare_prose(raw, matches)["region_only"]
+        if differences or changed_words:
+            first = (differences or changed_words)[0]
+            notes.append(f"Conflicting readings at {box}. The second model agreed with a crop "
+                         f"that differs from the draft. Check the original near {first[:140]}.")
+    return notes
+
+
 def compare_reference(draft, reviewed):
     """Count matching equation occurrences, preserving signs, scripts and multiplicity."""
     original = Counter(map(normalize, equations(draft)))

@@ -127,7 +127,7 @@ def focused_pass(doc, pages, cache, spec, *, thorough=True, verifier=None, retry
         if thorough and not disputed(entry) and not retry_box:
             continue
         for item in items:
-            key = ocr.profile_hash(dict(version=2, models=hashes, n=n, box=item["bbox"],
+            key = ocr.profile_hash(dict(version=3, models=hashes, n=n, box=item["bbox"],
                                         candidate=fingerprint(item["markdown"])))
             path = cache/"verification"/(key+".json")
             previous = safe_load_json_cache(path, "verification")
@@ -151,7 +151,7 @@ def focused_pass(doc, pages, cache, spec, *, thorough=True, verifier=None, retry
                     try:
                         with closing(doc[n-1]) as page, crop_page(page, item["bbox"], limit=2_000_000) as image:
                             result = assess(session, url, image, item["markdown"])
-                        result.update(key=key, bbox=item["bbox"])
+                        result.update(key=key, bbox=item["bbox"], candidate_sha256=fingerprint(item["markdown"]))
                         atomic_write_json(path, result)
                         pages[n]["verifier"]["readings"].append(result)
                     except (ValueError, TypeError, KeyError, IndexError, requests.RequestException) as exc:

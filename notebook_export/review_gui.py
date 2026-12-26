@@ -207,7 +207,7 @@ def show_review(parent, folder, on_save, on_retry=None):
             if phrases:
                 checks.extend([key.replace("_"," ")+" prose:", *phrases])
         for item in page.get("verifier", {}).get("readings", []):
-            checks.append(f"Second model {item['bbox']}: {item['verdict']} — {item['reason']}")
+            checks.append(f"Model opinion about crop {item['bbox']} only: {item['verdict']} — {item['reason']}")
         for item in page.get("detail_readings", []):
             checks.extend([f"Focused crop {item['bbox']}", item["markdown"]])
         comparison = page.get("inspection", {}).get("equation_comparison")

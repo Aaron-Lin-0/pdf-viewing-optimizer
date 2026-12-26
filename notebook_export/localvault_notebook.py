@@ -943,9 +943,8 @@ def build_sources(
             audit["prose"] = checks.compare_prose(raw, readings)
             if audit["prose"]["region_only"]:
                 audit["issues"].append("Regional reading contains prose missing or changed in the draft.")
-            for reading in entry.get("verifier", {}).get("readings", []):
-                if reading["verdict"] != "match":
-                    audit["issues"].append(f"Independent reading {reading['verdict']}: {reading['reason'][:240]}")
+            audit["verifier_notes"] = checks.verifier_notes(raw, entry)
+            audit["issues"][:0] = audit["verifier_notes"]
             audit["expanded_crops"] = expanded
             entry["inspection"] = audit
             if action in ("accept", "edit"):
