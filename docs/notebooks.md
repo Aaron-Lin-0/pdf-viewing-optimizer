@@ -7,9 +7,43 @@ This opt-in study derivative can omit, reorder or misread content and loses orig
 1. Open **Create Viewing Copies.cmd** and choose **LaTeX notebook…** (Alt+N). The main window's verification checkbox applies only to viewing copies. It starts checked for **Skip verification**.
 2. Browse to a trusted PDF or select **render-only** and browse to a completed bundle. Check the suggested new folder. Existing names get a numeric suffix. Leave Pages blank for all pages or enter a range such as `2-5`.
 3. Choose a theme. **Sample** opens its bundled synthetic image without inference. **Advanced settings** exposes figure sizing, crop/caption JSON, paper, columns, margins, fonts, size and heading family. Blank fields inherit the preset. OCRia slots and MTP are enabled only in explicit OCRia mode. Auto chooses the engine itself.
-4. **Plan only** checks selection and reports the engine without running inference. A plan cannot prove the fonts, model or GPU will work. **Export notebook** (Ctrl+Enter) starts a separate worker. Auto can start local inference. Use Digital or Render-only to avoid it.
+4. Choose an [accuracy mode](#accuracy-and-review). **Plan only** checks selection and reports the engine without running inference. A plan cannot prove the fonts, model or GPU will work. **Export notebook** (Ctrl+Enter) starts a separate worker. Auto can start local inference. Use Digital or Render-only to avoid it.
 5. **Show log** displays worker output. The moving bar indicates activity. **Cancel** requests a stop in that worker at a safe boundary. Wait for an in-flight single-slot request, page render, model-file check or TeX pass to return. Wait for it to stop before retrying. Successful checkpoints can be reused. If publication already finished, keep the bundle and choose a new folder.
 6. Open **PDF**, **Review**, **TeX**, **Markdown**, **Assets** or **Folder** after export. Windows uses the registered file association. Compare every source page, including pages without flags. To correct a crop or caption, use [figure edits](#original-figure-crops-and-sizing) and render again to a fresh folder.
+
+## Accuracy and review
+
+These settings apply only to study notebooks. No handwriting database, fine-tuning, personal symbol collection or remote verifier is used. Page caches, source snapshots and any decisions you save are private local files. They are never used to recognize another document.
+
+| Accuracy | What the exported notebook contains | Extra inference |
+| --- | --- | --- |
+| **fast** (default) | A draft with basic checks. Suspected repeated passages and OCR numeric tables trigger the original page until explicitly reviewed. | None beyond normal extraction |
+| **thorough** | Also checks graphic regions, includes original pages for comparison and reports equation disagreements. | Live OCRia rereads pages containing recognized display math, inline equalities, figure markers, numeric tables or repeated passages. |
+| **fidelity-first** | Shows a source snapshot for **every undecided page**. Only accepted or corrected pages are typeset. | Live OCRia rereads every complete page. |
+
+Thorough and fidelity-first require a Markdown bundle with the source PDF available for offline use. **Render-only never starts OCR**. An existing bundle can be checked and typeset again, but absent regional readings stay absent. Digital never starts OCR. A source snapshot is a rendered image with finite resolution. It cannot replace the original PDF. If a page needs a snapshot and none is available, supply the original PDF alongside the cache.
+
+In live OCRia mode the second pass uses the same local OCRia model, in one slot with the selected MTP, after the main server exits. It reads two overlapping bands along the longer page axis with the original prompt and a separate pixel budget. The second pass is slower. A regional reading can split an equation or see it twice. Only distinct normalized equation strings are compared across overlapping bands. No vote or model response replaces the first reading. Missing regions remain reviewable and retryable. Page and region cache keys bind the source, profile and region, with an additional first-draft digest for regions.
+
+### Compare and correct
+
+1. Use **Compare…** after export or open it and choose an existing trusted bundle containing `review.json` and `notebook.pdf`. The original PDF must match the saved hash.
+2. Select a source page. Blue outlines indicate proposed crops. Dashed outlines show possible unmapped graphic regions. Toggle the overlay or zoom to check annotations. These are geometry hints, not proof that all writing was read. **Checks and readings** includes available alternate readings. **Typeset PDF** opens the source marker when available. Use the output page selector to follow long derivations.
+3. Edit the Markdown and choose **Use correction**, or choose **Accept draft** or **Keep original**. Accepting a draft explicitly releases flagged content. Confirm every table against the source first. An unresolved draft remains accessible in the Markdown pane and original files.
+4. **Save decisions…** writes a new JSON file and prepares Render-only. Choose the desired output settings and **Export notebook**. A PDF hash, selected page numbers and per-page draft hashes must match. A changed draft needs fresh review. Use the same decisions file on later exports. Use separate [figure edits](#original-figure-crops-and-sizing) to adjust crops or captions.
+5. Inspect the new PDF. Original OCR stays in `source-N.md`. Edited pages also have `corrected-N.md`. The review report records the decision, alternate readings, unresolved regions and any pages shown as images. Read the original before relying on any handwritten signs, units or cancellations.
+
+~~~powershell
+& ".\Create LaTeX Notebook.cmd" "./notes.pdf" --engine ocria --accuracy thorough --pages 1-3 --plan
+& ".\Create LaTeX Notebook.cmd" --from-cache "./exports/notes" --render-only --accuracy fidelity-first --review-decisions "./decisions.json" --output "./exports/notes-reviewed"
+~~~
+
+### What the checks mean
+
+- Repeated runs of three substantial blocks and possible numeric OCR tables are review triggers. Legitimate repetition and actual tables can also trigger them. Neither check proves fabrication. Chart values in prose and some unusual table formats can escape detection.
+- The checks cover broken delimiters, selected missing operands, incomplete expressions and simple integer arithmetic. They do not establish algebraic equivalence or validate units. A flagged source mistake is left intact.
+- Graphic coverage compares raster candidates and embedded image placements with proposed figure rectangles. Text, grids and page decorations can trigger false positives. A partial automatic raster crop can expand to include a single enclosing image and nearby strokes. The previous crop remains available in assets. Manual boxes and vector clips are unchanged. Full-page fallbacks in the advanced modes link to source context.
+- `pages[N].inspection.reviewed_equations` counts matching occurrences of normalized display equations and inline equalities in a human-reviewed page. Signs and scripts matter. Accepting the unchanged draft is self-agreement. It cannot provide an independent accuracy estimate. Use separately prepared references for evaluation. Compiler warning counts, crop coverage and model agreement do not measure recognition accuracy.
 
 ## Choose the exporter
 

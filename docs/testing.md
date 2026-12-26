@@ -403,3 +403,32 @@ The bounded case left a heading on page 2 before the fix. Visual inspection conf
 A Windows active-export smoke requested cancellation while staging assets. The original asynchronous interrupt could leave a locked temporary PNG. Cooperative checks between operations returned 130 and left no staged files or published bundle. The regression simulates cancellation during a file write. A separate Digital smoke re-extracted the equation page of the synthetic times-academic output. Rendering mathematical italic Latin through TeX reduced missing-glyph warnings from 36 to zero. The raw extraction still split equations into headings. The affected source page now carries a review flag. Do not infer correct mathematical layout from glyph coverage.
 
 For a later authorized GPU smoke, select one representative PDF. Use the [OCRia plan and export commands](notebooks.md#run-examples) with a short range. Check one-page and multi-page automatic slots, cancel after a checkpoint, wait for the owned server to exit, then rerun with the same range and profile. Confirm checkpoint reuse, compare the original hash and review each transcription, equation, crop and caption against the source. Keep private evidence out of Git.
+
+### Accuracy and review tests
+
+Run the generated checks without a model or handwritten training samples.
+
+~~~powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_notebook_accuracy.py'
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_notebook_score.py'
+~~~
+
+The fixture injects a sign reversal, a missing exponent, a subscript change and a duplicate expression. The expected reference counts distinguish each mutation. The native review test edits a synthetic draft, writes an exclusive decision file and checks the source report is unchanged. The separate render test withholds a numeric table and verifies the reviewed correction in a new bundle. The regional test substitutes a deterministic reader for OCRia, checks which end of the page each band saw, repeats the run without more requests and invalidates the readings on a changed draft. These are software tests. They do not measure performance on real handwriting.
+
+For an independent benchmark, select representative pages before looking at OCR output. Have a human transcribe the source regions in isolation. Mark genuinely ambiguous regions separately, record the number excluded and freeze the reference file before comparing runs. A local file can contain exact checks like these, replacing the placeholder with the SHA-256 of that reference PDF.
+
+~~~json
+{
+  "_source_sha256": "<source digest>",
+  "1": [
+    {"label": "energy", "expected": ["E=mc^2"], "wrong": ["E=mc"]},
+    {"label": "speed", "expected": ["v_1=x-y"], "wrong": ["v_1=x+y", "v_2=x-y"]}
+  ]
+}
+~~~
+
+~~~powershell
+.\.venv\Scripts\python.exe -m notebook_export.localvault_notebook_score exports/draft/review.json --checks references.json --output scores-draft.json
+~~~
+
+Compare strict hits, allowed variants, known wrong and missed expressions on the same held-out references. Report separately how many pages were withheld, how many corrections were human edits and how many diagrams were missing or mislabeled. The scorer identifies withheld draft rows as such. An accepted draft is not independent evidence. For reviewer calibration, label injected errors and untouched controls independently, then count missed defects and false alarms. Do not report an accuracy percentage for a handful of selected examples or assume a regional disagreement identifies which version is correct.
