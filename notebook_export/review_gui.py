@@ -179,7 +179,8 @@ def show_review(parent, folder, on_save, on_retry=None):
         page = pages[active]
         audit = page.get("inspection", {})
         mode = layer.get()
-        choices = ["Original", "Coverage", *audit.get("layers", {}).get("views", {})]
+        choices = ["Original", *(["Coverage"] if audit.get("coverage") else []),
+                   *audit.get("layers", {}).get("views", {})]
         layer.configure(values=choices)
         layer.set(mode if mode in choices else "Original")
         math_panel.reset(active, page)
@@ -192,6 +193,11 @@ def show_review(parent, folder, on_save, on_retry=None):
         flags.set(f"Page {active}   •   {record.get('action', 'Undecided')}   •   "
                   + (items[0] if items else "Check the source even when no issue was detected."))
         checks = [*items, *page.get("warnings", [])]
+        if audit.get("math_review"):
+            from collections import Counter
+            statuses = Counter(r["status"] for r in audit["math_review"])
+            checks.insert(0, "Math checks: "+", ".join(f"{key} {value}" for key,value in statuses.items())
+                          +". Analyzed means a limited check ran. Review every expression.")
         if audit.get("unit_assumptions"):
             checks.append("Units: "+json.dumps(audit["unit_assumptions"]))
         if audit.get("coverage"):
@@ -242,7 +248,9 @@ def show_review(parent, folder, on_save, on_retry=None):
     def next_flag():
         start = numbers.index(active)
         for n in numbers[start+1:]+numbers[:start+1]:
-            if n not in records and report.get("review_flags_by_source_page", {}).get(n):
+            unverified_math = any(row["status"] in ("unsupported", "review", "unresolved")
+                                  for row in pages[n].get("inspection", {}).get("math_review", []))
+            if n not in records and (report.get("review_flags_by_source_page", {}).get(n) or unverified_math):
                 current.set(n)
                 load()
                 tabs.select(1)

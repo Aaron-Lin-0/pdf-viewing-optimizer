@@ -133,3 +133,86 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(row["notation"]["fractions"],1)
         self.assertIn("source_structure",row)
         self.assertIn("rendered_structure",row)
+
+    def test_cached_layer_bytes_and_corruption_recovery(self):
+        import numpy as np
+        snapshot = self.root/"sample.png"
+        self.image.save(snapshot)
+        with pymupdf.open(self.pdf) as doc:
+            def render(dest):
+                return source_evidence.cached_layers(doc[0],self.image,[{"has_axes":np.bool_(True)}],self.root/dest,1,
+                                                     self.root/"cache","a"*64,snapshot)
+            first = render("first")
+            with patch.object(source_evidence,"layers",side_effect=AssertionError("cache miss")):
+                self.assertEqual(first, render("warm"))
+            file = next((self.root/"cache").rglob("paths-1.png"))
+            file.write_bytes(b"bad image")
+            render("retry")
+            self.assertEqual((self.root/"first/paths-1.png").read_bytes(),
+                             (self.root/"retry/paths-1.png").read_bytes())
+            self.assertEqual(file.read_bytes(),b"bad image")
+
+    def test_shared_endpoint_is_owned_and_closed(self):
+        from contextlib import ExitStack, contextmanager
+        calls = []
+        @contextmanager
+        def serving(*args, **kwargs):
+            calls.append("open")
+            try:
+                yield "local"
+            finally:
+                calls.append("close")
+
+        def read(session, url, image, prompt, folder, **kwargs):
+            calls.append("read")
+            (folder/"raw.md").write_text("$$a=c$$")
+
+        prompt = self.root/"prompt"
+        prompt.write_text("Read")
+        pages = {1:dict(raw_markdown="$$a=b$$",warnings=[])}
+        spec = ocr.notebook_profile(ocr.ocria_spec(), 1)
+        with pdfium.PdfDocument(self.pdf) as doc, patch.object(ocr,"wait_for_idle"), \
+                patch.object(ocr,"server",serving), patch.object(config,"OCRIA_PROMPT",prompt), \
+                patch.object(ocr,"transcribe",side_effect=read):
+            with ExitStack() as owner:
+                url = ocr.regional_readings(doc,pages,self.root,spec,owner=owner)
+                focused_ocr.focused_pass(doc,pages,self.root,spec,shared_url=url)
+        self.assertEqual(calls, ["open","read","read","read","close"])
+
+    def test_full_page_benchmark_mutations_and_controls(self):
+        from tools.score_notebook_fidelity import distance, evaluate
+        self.assertEqual(distance("kitten","sitting"), 3)
+        self.assertEqual(distance([],["x"]), 1)
+        draft = {"source_sha256":"f"*64, "pages":{
+            "1":{"raw_markdown":"Known $x_1+y$ and $v^2$"},
+            "2":{"raw_markdown":"Control $1=1$"},
+            "3":{"raw_markdown":"Unclear"}},
+            "review_flags_by_source_page":{"1":["sign"]}}
+        reference = {"independently_reviewed":True,"source_sha256":"f"*64,"pages":{
+            "1":{"kind":"handwritten","markdown":"Known $x_1-y$ and $v^2$","consequential_error":True},
+            "2":{"kind":"printed","markdown":"Control $1=1$","consequential_error":False},
+            "3":{"exclude":"unreadable"}}}
+        result = evaluate(draft,reference)
+        self.assertEqual(result["totals"]["math_edits"],1)
+        self.assertEqual(result["metrics"]["exact_equation_recall"],2/3)
+        self.assertEqual(result["metrics"]["page_flag_recall"],1)
+        self.assertIsNone(result["metrics"]["mixed_error_rate"])
+        reference["source_sha256"] = "0"*64
+        with self.assertRaises(ValueError):
+            evaluate(draft,reference)
+
+    def test_optional_verifier_does_not_run_offline(self):
+        from notebook_export.localvault_notebook import build
+        with patch.object(ocr,"server",side_effect=AssertionError("inference")):
+            with self.assertRaisesRegex(ValueError, "live OCRia"):
+                build(None,self.root/"new", from_cache=self.root, independent=True, accuracy="thorough")
+
+    def test_alternate_spelling_is_not_ground_truth(self):
+        rows = [dict(expression=r"V_1^2=x+y", issues=[])]
+        reading = dict(bbox=[0,0,500,500], markdown=r"$$V_1^2=x-y$$")
+        equation_review.align_readings(rows, [reading])
+        self.assertEqual(rows[0]["alternatives"][0]["token_changes"],[{"draft":["+"],"other":["-"]}])
+        self.assertEqual(rows[0]["expression"],r"V_1^2=x+y")
+        ambiguous = [dict(expression=r"V_1^2=x+y", issues=[]) for _ in range(2)]
+        equation_review.align_readings(ambiguous, [reading])
+        self.assertFalse(any("alternatives" in row for row in ambiguous))

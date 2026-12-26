@@ -1,6 +1,7 @@
 """Compile one PDF (or cached OCR bundle) as a structured localVault notebook."""
 import argparse
 from contextlib import ExitStack, closing
+from collections import Counter
 from dataclasses import dataclass, field
 import html
 import json
@@ -801,6 +802,7 @@ def build_sources(
     accuracy='fast',
     decisions=None,
     placement_source=None,
+    source_hash=None,
     units=None,
     vision_fallback=None,
 ):
@@ -926,8 +928,9 @@ def build_sources(
                     native = []
                     if placement_source is not None:
                         native = evidence.native_lines(placement_source[n-1])
-                        audit["layers"] = evidence.layers(placement_source[n-1], reference, candidates,
-                                                          folder/"evidence", n)
+                        audit["layers"] = evidence.cached_layers(
+                            placement_source[n-1], reference, candidates, folder/"evidence", n,
+                            config.NOTEBOOK_OUTPUT/".localvault_cache", source_hash, snapshot)
                     audit["coverage"] = evidence.coverage_map(reference, raw, assets, details, readings, native)
             elif doc is not None:
                 with closing(doc[n-1]) as pdfpage, evidence.crop_page(
@@ -1140,12 +1143,18 @@ def build_sources(
 def compile_book(folder, tex, warnings):
     """Run until printed contents and PDF bookmarks stop changing."""
     lines = tex.splitlines()
+    # Avoid embedding and recompressing every source page during TOC convergence.
+    # Only use the driver from the same TeX installation.
+    engine = shutil.which("xelatex")
+    driver = shutil.which("xdvipdfmx")
+    defer_pdf = bool(engine and driver and Path(engine).parent == Path(driver).parent)
     previous = None
     for _ in range(16 + 2 * tex.count("% OCRIA START ")):
         config.check_cancelled()
         atomic_write_text(folder / "notebook.tex", "\n".join(lines) + "\n")
         result = subprocess.run(
-            ["xelatex", "-no-shell-escape", "-halt-on-error", "-interaction=nonstopmode", "notebook.tex"],
+            [engine or "xelatex", "-no-shell-escape", "-halt-on-error", "-interaction=nonstopmode",
+             *(["-no-pdf"] if defer_pdf else []), "notebook.tex"],
             cwd=folder,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -1178,6 +1187,14 @@ def compile_book(folder, tex, warnings):
             for ext in ("toc", "aux", "out")
         )
         if state == previous and any(state):
+            if defer_pdf:
+                config.check_cancelled()
+                converted = subprocess.run([driver, "-z", "3", "-o", "notebook.pdf", "notebook.xdv"],
+                                           cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                           timeout=1800, creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+                if converted.returncode or not (folder/"notebook.pdf").is_file():
+                    raise ValueError("XDV conversion failed: "+converted.stdout.decode("utf8","replace")[-1200:])
+                (folder/"notebook.xdv").unlink(missing_ok=True)
             warnings.extend(s for s in log.splitlines() if s.startswith(("Overfull ", "Missing character:")))
             with pdfium.PdfDocument(folder / "notebook.pdf") as result_pdf:
                 if not list(result_pdf.get_toc()):
@@ -1333,6 +1350,7 @@ def _stage_compile_and_publish(
             accuracy=accuracy,
             decisions=decisions,
             placement_source=placement_source,
+            source_hash=source_check[1] if source_check else None,
             units=units,
             figure_report=fig_report,
             figure_overrides=edits,
@@ -1371,6 +1389,8 @@ def _stage_compile_and_publish(
         if preview_pages:
             _render_preview_pages(folder / "notebook.pdf", folder / "preview", preview_pages, count)
         flags = review_flags(pages, fig_report, (folder / "notebook.tex").read_text(encoding="utf-8"))
+        math_summary = Counter(row["status"] for entry in pages.values()
+                               for row in entry.get("inspection", {}).get("math_review", []))
         atomic_write_json(
             folder / "review.json",
             {
@@ -1379,6 +1399,7 @@ def _stage_compile_and_publish(
                 "verified": False,
                 "ocr_accuracy": "not measured",
                 "accuracy_mode": accuracy,
+                "math_status_counts": dict(math_summary),
                 "original_pages": [n for n, p in pages.items()
                                    if p.get("inspection", {}).get("presentation") == "original"],
                 "review_flags_by_source_page": flags,
@@ -1405,6 +1426,10 @@ def _stage_compile_and_publish(
             ("Chapters", sum("chapter" in row for row in outline.values())),
             ("Output pages", count),
             ("Pages flagged for review", len(flags)),
+            *([("Math expressions", math_summary.total()),
+               ("Math flags", math_summary["review"]),
+               ("Unsupported or unresolved", math_summary["unsupported"]+math_summary["unresolved"])]
+              if math_summary else []),
             ("Warnings", len(warnings) + sum(len(p["warnings"]) for p in pages.values())),
             ("PDF", str(destination / "notebook.pdf")),
         ],
@@ -1630,9 +1655,14 @@ def build(
 
                 pages = ocria.extract_pages(source, doc, numbers, cache, spec)
                 if accuracy != "fast":
-                    ocria.regional_readings(doc, pages, cache, spec, all_pages=accuracy == "fidelity-first")
-                    focused_ocr.focused_pass(doc, pages, cache, spec, thorough=accuracy == "thorough",
-                                             verifier=verifier, retry_box=retry_region)
+                    with ExitStack() as regional:
+                        endpoint = ocria.regional_readings(doc, pages, cache, spec,
+                                                          all_pages=accuracy == "fidelity-first", owner=regional)
+                        if not endpoint or verifier:
+                            regional.close()
+                            endpoint = None
+                        focused_ocr.focused_pass(doc, pages, cache, spec, thorough=accuracy == "thorough",
+                                                 verifier=verifier, retry_box=retry_region, shared_url=endpoint)
                 outline = source_outline(doc, numbers, source.stem)
             config.check_cancelled()
             engine_meta = spec if effective_engine == "ocria" else {"digital": True}

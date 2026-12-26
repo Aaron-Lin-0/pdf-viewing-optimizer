@@ -314,6 +314,10 @@ def show_notebook(parent):
                 if flagged or warnings:
                     status.set(f"Review flagged pages ({len(flagged)}) and compiler warnings ({warnings}). "
                                "OCR accuracy is unmeasured.")
+                math = report.get("math_status_counts", {})
+                unchecked = math.get("unsupported", 0) + math.get("unresolved", 0)
+                if unchecked:
+                    status.set(f"{unchecked} math expressions unresolved. Open Compare to check the draft.")
                 if held:
                     status.set(f"Showing {len(held)} original page(s). Choose Compare to review the draft.")
                 if missing:

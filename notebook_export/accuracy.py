@@ -71,8 +71,12 @@ def repeated_span(text):
 
 
 def numeric_table(text):
+    text = re.sub(r"</?(?:strong|b|span|em|i|u)\b[^>]*>", "", text, flags=re.I)
+    text = re.sub(r"(?<=[>|])\s*[$*]+", "", text)
+    if re.search(r"\\begin\{(?:longtable|tabular)\}[^\\]*\d", text):
+        return True
     for table in re.findall(r"<table\b[^>]*>.*?</table>", text, re.I | re.S):
-        if len(re.findall(r"<t[dh]\b[^>]*>\s*[-+−]?\d", table, re.I)) >= 2:
+        if re.search(r"<td\b[^>]*>\s*[-+−]?(?:\d|\.\d)", table, re.I):
             return True
     return len(re.findall(r"(?m)^[^\n]*\|[ \t]*[-+−]?\d[^\n]*\|", text)) >= 2
 

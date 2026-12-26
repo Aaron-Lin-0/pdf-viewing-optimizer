@@ -73,7 +73,7 @@ class EquationPanel:
         self.select = ttk.Combobox(bar, width=24, state="readonly")
         self.select.pack(side="left")
         self.select.bind("<<ComboboxSelected>>", lambda event: self.show())
-        ttk.Button(bar, text="Next flagged", command=self.next_issue).pack(side="left", padx=5)
+        ttk.Button(bar, text="Next to check", command=self.next_issue).pack(side="left", padx=5)
         self.info = tk.StringVar(window)
         ttk.Label(panel, textvariable=self.info, wraplength=360).grid(row=1, sticky="w", pady=6)
         self.image = ttk.Label(panel)
@@ -108,7 +108,7 @@ class EquationPanel:
     def next_issue(self):
         for i in range(len(self.rows)):
             index = (self.select.current()+1+i) % len(self.rows)
-            if self.rows[index]["issues"]:
+            if self.rows[index]["issues"] or self.rows[index]["status"] in ("unsupported", "unresolved"):
                 self.select.current(index)
                 self.show()
                 return

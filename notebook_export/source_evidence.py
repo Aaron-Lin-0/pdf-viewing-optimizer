@@ -10,7 +10,6 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from . import config
-from .localvault_figures import norm_to_pixel_box
 from .accuracy import equations
 from .localvault_notebook_score import normalize
 
@@ -42,7 +41,7 @@ def line_regions(image):
     h, w = mask.shape
     kernel = np.ones((max(3, h//160), max(6, w//55)), np.uint8)
     merged = cv2.dilate(mask, kernel)
-    count, _, stats, _ = cv2.connectedComponentsWithStats(merged)
+    _, _, stats, _ = cv2.connectedComponentsWithStats(merged)
     rows = []
     for x, y, width, height, area in stats[1:]:
         if area < 24:
@@ -81,7 +80,8 @@ def coverage_map(image, raw, figures, readings, bands, native=()):
     """Report geometric associations only. Gray canvas provides the unclassified context."""
     rows = line_regions(image)
     matched = {normalize(e) for e in equations(raw)}
-    confirmed = [a["bbox"] for a in readings if any(normalize(e) in matched for e in equations(a["markdown"]))]
+    confirmed = [a["bbox"] for a in readings if equations(a["markdown"])
+                 and all(normalize(e) in matched for e in equations(a["markdown"]))]
     recognized = [a["bbox"] for a in native if a["text"] in raw]
     crops = [a["bbox"] for a in figures if a.get("bbox") and not a.get("uncertain")
              and not a.get("link_only") and a["asset_type"] != "full_page_fallback"]
@@ -149,7 +149,7 @@ def layers(page, image, regions, folder, n):
 
     path = folder/f"paths-{n}.jsonl.gz"
     count = chromatic = 0
-    with gzip.open(path, "xt", encoding="utf8") as stream:
+    with gzip.open(path, "xt", encoding="utf8", compresslevel=2) as stream:
         for obj in page.get_cdrawings():
             if count % 2048 == 0:
                 config.check_cancelled()
@@ -254,3 +254,62 @@ def signature(expr):
     return dict(fractions=len(re.findall(r"\\(?:d|t)?frac\b", expr)), superscripts=expr.count("^"),
                 subscripts=expr.count("_"), integrals=sum(len(s)-3 for s in re.findall(r"\\i+nt", expr)),
                 parentheses=[expr.count("("), expr.count(")")], equalities=expr.count("="))
+
+
+def cached_layers(page, image, regions, folder, n, root, source_hash, snapshot):
+    """Reuse only verified auxiliary visualizations, never the source or publication PDF."""
+    import hashlib
+    import shutil
+    import tempfile
+    import pymupdf
+    import PIL
+    from pathlib import Path
+    from .localvault_utils import compute_content_hash
+
+    snapshot_hash = compute_content_hash(snapshot)
+    code_hash = compute_content_hash(Path(__file__))
+    if not source_hash or not code_hash or not snapshot_hash:
+        return layers(page, image, regions, folder, n)
+    key = hashlib.sha256(json.dumps([source_hash, n, snapshot_hash, code_hash, PIL.__version__,
+                                     pymupdf.VersionBind, [r["bbox"] for r in regions
+                                     if r.get("kind") == "embedded image"]], sort_keys=True).encode()).hexdigest()
+    cache = root / "review-layers" / key
+    folder.mkdir(exist_ok=True, parents=True)
+    names = {f"{kind}-{n}.png" for kind in ("paths", "colored", "images")} | {f"paths-{n}.jsonl.gz"}
+    if cache.is_dir():
+        try:
+            data = json.loads((cache/"manifest.json").read_text("utf8"))
+            info, files = data["info"], data["files"]
+            paths = [info["commands"], *info["views"].values()]
+            valid = (data["key"] == key and isinstance(files, dict) and set(files) <= names
+                     and set(paths) == {"evidence/"+name for name in files}
+                     and info["commands"] == f"evidence/paths-{n}.jsonl.gz")
+            if valid and all(compute_content_hash(cache/name)==digest and digest for name,digest in files.items()):
+                for name, digest in files.items():
+                    with (cache/name).open("rb") as source, (folder/name).open("xb") as dest:
+                        shutil.copyfileobj(source, dest)
+                    if compute_content_hash(folder/name) != digest:
+                        raise RuntimeError("Evidence cache changed during copy. Retry export.")
+                return info
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            # Regenerate into this private staging area only if no copy started.
+            if any((folder/name).exists() for name in names):
+                raise
+    info = layers(page, image, regions, folder, n)
+    if not cache.exists():
+        try:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=cache.parent) as temp:
+                target = Path(temp)/"layers"
+                target.mkdir()
+                files = {}
+                for name in sorted(names):
+                    if (folder/name).is_file():
+                        shutil.copyfile(folder/name,target/name)
+                        files[name] = compute_content_hash(folder/name)
+                (target/"manifest.json").write_text(json.dumps(dict(key=key, info=info, files=files)),encoding="utf8")
+                if not cache.exists():
+                    target.rename(cache)
+        except OSError as exc:
+            print(f"Layer cache unavailable. Export retained its evidence: {exc}", flush=True)
+    return info

@@ -77,6 +77,10 @@ def server(models, folder, session, executable, *, image_limit=16384, mtp4_pair=
            "--host", "127.0.0.1", "--port", str(port), "--alias", alias,
            "--jinja", "-c", "32768", "-fa", "on", "-np", "1", "-ngl", "99",
            "--image-max-tokens", str(image_limit), "--no-context-shift"]
+    if alias == "review":
+        if slots != 1 or mtp or mtp4_pair:
+            raise ValueError("The independent reviewer requires one slot with MTP disabled.")
+        cmd[cmd.index("-c")+1] = "8192"
     if mtp4_pair:   # Maintain the historical benchmark entry point.
         slots, mtp = 2, 4
     if slots not in (1, 2) or not 0 <= mtp <= 8:
@@ -535,7 +539,7 @@ def extract_pages(source, doc, numbers, cache, spec):
     return result
 
 
-def regional_readings(doc, pages, cache, spec, *, all_pages=False):
+def regional_readings(doc, pages, cache, spec, *, all_pages=False, owner=None):
     """Read overlapping bands independently, without modifying first-pass checkpoints."""
     from .accuracy import equations, fingerprint, numeric_table, repeated_span
     from .localvault_figures import extract_figure_markers
@@ -566,12 +570,33 @@ def regional_readings(doc, pages, cache, spec, *, all_pages=False):
     models = [config.OCRIA_MODEL_DIR/name for name in FILES]
     prompt = config.OCRIA_PROMPT.read_text(encoding="utf-8")
     print(console.info(f"Checking {len(pending)} source regions with OCRia, one slot."), flush=True)
+    from contextlib import ExitStack, nullcontext
     try:
         wait_for_idle()
-        with requests.Session() as session:
+        # A caller may retain this single-slot server for the following focused pass.
+        with (nullcontext(owner) if owner is not None else ExitStack()) as stack:
+            session = stack.enter_context(requests.Session())
             session.trust_env = False
-            with server(models, cache / "regional-server", session, config.OCRIA_SERVER,
-                        image_limit=spec["image_ceiling"], slots=1, mtp=spec["mtp"]) as url:
+            url = stack.enter_context(server(models, cache / "regional-server", session, config.OCRIA_SERVER,
+                                             image_limit=spec["image_ceiling"], slots=1, mtp=spec["mtp"]))
+            # PDFium stays on this thread. A single HTTP worker lets the next
+            # raster overlap decode without changing request order or slot count.
+            def read_region(n, box, signature, folder, image):
+                with image:
+                    config.check_cancelled()
+                    print(console.info(f"Regional OCRia page {n}, bounds {box}"), flush=True)
+                    try:
+                        with page_progress(n):
+                            transcribe(session, url, image, prompt, folder)
+                        text = (folder / "raw.md").read_text(encoding="utf-8")
+                        record = dict(markdown=text, bbox=list(box), signature=signature, sha256=fingerprint(text))
+                        atomic_write_json(folder / "reading.json", record)
+                        pages[n]["region_readings"].append(record)
+                    except (ValueError, requests.RequestException) as exc:
+                        pages[n]["warnings"].append(f"Region {box} could not be checked: {exc}")
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                last = None
                 for n, box, signature, folder in pending:
                     config.check_cancelled()
                     folder.mkdir(parents=True, exist_ok=True)
@@ -582,18 +607,19 @@ def regional_readings(doc, pages, cache, spec, *, all_pages=False):
                         crop = (x*w/1000, (1000-b)*h/1000, (1000-r)*w/1000, y*h/1000)
                         with closing(page.render(scale=scale, crop=crop, draw_annots=True)) as bitmap:
                             image = bitmap.to_pil().convert("RGB")
-                    print(console.info(f"Regional OCRia page {n}, bounds {box}"), flush=True)
                     try:
-                        with image, page_progress(n):
-                            transcribe(session, url, image, prompt, folder)
-                        text = (folder / "raw.md").read_text(encoding="utf-8")
-                        record = dict(markdown=text, bbox=list(box), signature=signature, sha256=fingerprint(text))
-                        atomic_write_json(folder / "reading.json", record)
-                        pages[n]["region_readings"].append(record)
-                    except (ValueError, requests.RequestException) as exc:
-                        pages[n]["warnings"].append(f"Region {box} could not be checked: {exc}")
+                        if last is not None:
+                            last.result()
+                        config.check_cancelled()
+                        last = pool.submit(read_region, n, box, signature, folder, image)
+                    except BaseException:
+                        image.close()
+                        raise
+                last.result()
     except (OCRiaServerStartupError, RuntimeError, requests.RequestException) as exc:
         print(console.warn(f"Regional comparison unavailable: {exc}"), flush=True)
     for number in {task[0] for task in pending}:
         if len(pages[number]["region_readings"]) != 2:
             pages[number]["warnings"].append("Incomplete regional comparison. Check original page.")
+    if owner is not None and all(len(pages[t[0]]["region_readings"]) == 2 for t in pending):
+        return url
