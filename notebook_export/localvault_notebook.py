@@ -16,7 +16,7 @@ from typing import Any, Optional
 from PIL import Image
 import pypdfium2 as pdfium
 
-from . import config
+from . import config, accuracy as checks
 from . import localvault_console as console
 from .localvault_converter import extract_notebook_pages
 from .localvault_latex import clean_pua_and_control, escape_latex_text, notebook_caption_tex, select_page_numbers
@@ -798,6 +798,9 @@ def build_sources(
     figure_fallback="none",
     page_images=None,
     figure_report=None,
+    accuracy='fast',
+    decisions=None,
+    placement_source=None,
     vision_fallback=None,
 ):
     """Generate notebook.md and full LaTeX source without unconditional per-page breaks."""
@@ -825,6 +828,7 @@ def build_sources(
 
     for n, entry in pages.items():
         config.check_cancelled()
+        marker_start = len(body_tex)
         page_outline = outline.get(n, {})
         heading_emitted = False
         for key, command, level in (("chapter", r"\chapter", 2), ("section", r"\section", 3), ("subsection", r"\subsection", 4)):
@@ -852,13 +856,23 @@ def build_sources(
                 heading_emitted = True
 
         if not heading_emitted and n != first_page_num and getattr(resolved_theme, "columns", 1) == 1:
-            body_tex.append(r"\Needspace{4\baselineskip}")
+            body_tex.append(r"\Needspace{11\baselineskip}" if accuracy != "fast" else r"\Needspace{4\baselineskip}")
         body_tex.append(rf"\sourcemarker{{{n}}}\nopagebreak")
         body_md.append(f"*Source page {n}*")
 
         if "raw_markdown" in entry:
-            raw = entry["raw_markdown"]
-            atomic_write_text(folder / f"source-{n}.md", raw, newline="")
+            original = entry["raw_markdown"]
+            atomic_write_text(folder / f"source-{n}.md", original, newline="")
+            decision = (decisions or {}).get(n, {})
+            action = decision.get("action")
+            raw = decision.get("markdown", original)
+            if action == "edit":
+                atomic_write_text(folder / f"corrected-{n}.md", raw, newline="")
+            snapshot = None
+            if accuracy != "fast" or action == "original":
+                snapshot = _save_deduplicated_source_page(
+                    folder / "assets", n, doc=doc, page_images=None if doc is not None else page_images)
+
             base_level = 3 if "subsection" in active else 2 if "section" in active else 1
             cleaned_md = renderer.clean(raw, active.values(), base_level=base_level)
             markers = figs_api.extract_figure_markers(cleaned_md, n)
@@ -868,7 +882,7 @@ def build_sources(
             if markers:
                 owned_img = None
                 try:
-                    if page_images and n in page_images and Path(page_images[n]).is_file():
+                    if (accuracy == "fast" or doc is None) and page_images and n in page_images and Path(page_images[n]).is_file():
                         owned_img = Image.open(page_images[n]).convert("RGB")
                     resolved_figs, fig_warnings = figs_api.resolve_page_figures(
                         n,
@@ -886,13 +900,60 @@ def build_sources(
                 for fw in fig_warnings:
                     if fw not in entry["warnings"]:
                         entry["warnings"].append(fw)
-                width_for = getattr(resolved_theme, "figure_width_fraction", None)
-                if width_for:
-                    figure_widths = {f.figure_id: width_for(f.figure_id, f.bbox, uncertain=f.uncertain or f.asset_type == "full_page_fallback")
-                                     for f in resolved_figs}
-                if figure_report is not None:
-                    figure_report[str(n)] = [dict(f.to_dict(), width_fraction=figure_widths.get(f.figure_id))
-                                             for f in resolved_figs]
+            candidates = checks.image_candidates(placement_source, n, snapshot) if snapshot and accuracy != "fast" else []
+            expanded = checks.expand_embedded_crops(resolved_figs, candidates, snapshot) if candidates else []
+            width_for = getattr(resolved_theme, "figure_width_fraction", None)
+            if width_for:
+                figure_widths = {f.figure_id: width_for(f.figure_id, f.bbox, uncertain=f.uncertain or f.asset_type == "full_page_fallback")
+                                 for f in resolved_figs}
+            if accuracy != "fast":
+                for marker, figure in zip(markers, resolved_figs):
+                    if not marker.is_mermaid and figure.asset_type == "full_page_fallback":
+                        figure.link_only = True
+            assets = [dict(f.to_dict(), width_fraction=figure_widths.get(f.figure_id)) for f in resolved_figs]
+            if figure_report is not None and assets:
+                figure_report[str(n)] = assets
+            readings = entry.get("region_readings", [])
+            audit = checks.inspect(raw, assets, candidates, readings, entry.get("digital", False))
+            audit["expanded_crops"] = expanded
+            entry["inspection"] = audit
+            if action in ("accept", "edit"):
+                audit["reviewed_equations"] = checks.compare_reference(original, raw)
+            if "region_readings" in entry and len(readings) < 2:
+                audit["issues"].append("Regional check incomplete.")
+            audit["regional_status"] = ("not requested" if "region_readings" not in entry
+                                        else "complete" if len(readings) == 2 else "incomplete")
+            if action:
+                audit["decision"] = decision
+            if action == "edit":
+                from .localvault_ocria_benchmark import rows_from_markdown
+                audit["corrected_rows"] = rows_from_markdown(raw)
+            # Only explicit human review can release a suspect table or repeated passage.
+            hold = action == "original" or (action not in ("accept", "edit") and (
+                accuracy == "fidelity-first" or audit["numeric_table"] or audit["repeated_blocks"]))
+            if hold and snapshot is None and (doc is not None or (page_images and n in page_images)):
+                snapshot = _save_deduplicated_source_page(
+                    folder / "assets", n, doc=doc, page_images=None if doc is not None else page_images)
+            if hold and not snapshot:
+                raise ValueError(f"Page {n} needs the original PDF for safe rendering. Supply the PDF with --from-cache.")
+            audit["presentation"] = "original" if hold else "transcription"
+            if hold:
+                if n != first_page_num:
+                    body_tex.insert(marker_start, r"\Needspace{.91\textheight}")
+                height = ".57" if "chapter" in page_outline else ".75"
+                body_tex.extend([
+                    r"\textbf{Original shown.} Review the draft separately.\par\nobreak",
+                    rf"\noindent\includegraphics[width=\linewidth,height={height}\textheight,keepaspectratio]{{assets/source-p{n}.png}}\par",
+                ])
+                body_md.append(f"![Original page {n}](assets/source-p{n}.png)")
+                continue
+            if snapshot and n not in appendix_pages:
+                appendix_pages.append(n)
+                body_tex.append(rf"\hyperlink{{appendix-p{n}}}{{Compare original page {n}}}\par")
+                body_md.append(f"[Compare original page {n}](assets/source-p{n}.png)")
+            if audit["issues"]:
+                body_tex.append(rf"\textbf{{Review source page {n}.}} Check the transcription and figures.\par")
+                body_md.append(f"**Review source page {n}.**")
 
             if entry.get("incomplete"):
                 body_tex.append(
@@ -991,7 +1052,7 @@ def build_sources(
                             body_md.append("**Check source** " + value)
                     else:
                         if image is None:
-                            if page_images and n in page_images and Path(page_images[n]).is_file():
+                            if (accuracy == "fast" or doc is None) and page_images and n in page_images and Path(page_images[n]).is_file():
                                 image = Image.open(page_images[n]).convert("RGB")
                             elif doc is not None:
                                 with closing(doc[n - 1]) as page:
@@ -1072,7 +1133,8 @@ def compile_book(folder, tex, warnings):
                     from .localvault_ocria_render import literal
                     n = int(lines[start].split()[-1])
                     end = lines.index(f"% OCRIA END {n}", start)
-                    raw = (folder / f"source-{n}.md").read_text(encoding="utf-8")
+                    edited = folder / f"corrected-{n}.md"
+                    raw = (edited if edited.is_file() else folder / f"source-{n}.md").read_text(encoding="utf-8")
                     lines[start:end] = [f"% OCRIA FALLBACK {n}", *literal(raw).splitlines()]
                     warnings.append(f"Source page {n} rendered literally after a compilation error.")
                     previous = None
@@ -1136,9 +1198,10 @@ def review_flags(pages, figures, tex):
     flags = {}
     seen = {}
     for number, entry in pages.items():
-        issues = []
-        raw = entry.get("raw_markdown", "")
-        rows = entry.get("rows", [])
+        issues = list(entry.get("inspection", {}).get("issues", []))
+        inspection = entry.get("inspection", {})
+        raw = inspection.get("decision", {}).get("markdown", entry.get("raw_markdown", ""))
+        rows = inspection.get("corrected_rows", entry.get("rows", []))
         if entry.get("incomplete"):
             issues.append("Incomplete transcription. Retry this page.")
         if not raw.strip() and not any(row.get("value", "").strip() for row in rows):
@@ -1202,10 +1265,12 @@ def _stage_compile_and_publish(
     diag_dir: Path,
     review_extra: dict[str, Any],
     source_check: Optional[tuple[Path, str]] = None,
+    accuracy="fast",
+    decisions=None,
 ) -> int:
     """Stage sources, compile LaTeX, render optional previews, and publish atomically."""
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=destination.parent) as temp:
+    with tempfile.TemporaryDirectory(dir=destination.parent) as temp, ExitStack() as readers:
         folder = Path(temp) / "book"
         folder.mkdir()
         fig_report: dict[str, Any] = {}
@@ -1216,6 +1281,14 @@ def _stage_compile_and_publish(
             edits = _get_figures_api().load_figure_overrides(
                 Path(figure_overrides), review_extra.get("source_sha256")
             )
+        for entry in pages.values():
+            entry.pop("inspection", None)
+        if accuracy != "fast" and any("raw_markdown" not in p for p in pages.values()):
+            raise ValueError("Advanced review requires Markdown pages. Use fast for legacy structured caches.")
+        placement_source = None
+        if accuracy != "fast" and source_check:
+            import pymupdf
+            placement_source = readers.enter_context(pymupdf.open(source_check[0]))
         tex = build_sources(
             folder,
             title,
@@ -1228,6 +1301,9 @@ def _stage_compile_and_publish(
             figure_mode=figure_mode,
             figure_fallback=figure_fallback,
             page_images=page_images,
+            accuracy=accuracy,
+            decisions=decisions,
+            placement_source=placement_source,
             figure_report=fig_report,
             figure_overrides=edits,
             vision_fallback=vision_fallback,
@@ -1268,6 +1344,9 @@ def _stage_compile_and_publish(
                 "derivative": "study-transcription",
                 "verified": False,
                 "ocr_accuracy": "not measured",
+                "accuracy_mode": accuracy,
+                "original_pages": [n for n, p in pages.items()
+                                   if p.get("inspection", {}).get("presentation") == "original"],
                 "review_flags_by_source_page": flags,
                 "theme": resolved_theme.name,
                 "figure_mode": figure_mode,
@@ -1325,6 +1404,8 @@ def build(
     localize_figures=False,
     ocria_slots="auto",
     ocria_mtp=4,
+    accuracy="fast",
+    review_decisions=None,
     plan=False,
 ):
     config.check_cancelled()
@@ -1337,6 +1418,10 @@ def build(
     themes_api = _get_themes_api()
     resolved_theme = themes_api.load_theme(theme_config or theme or "textbook", overrides=theme_overrides)
 
+    if accuracy not in checks.MODES:
+        raise ValueError("Unknown notebook accuracy mode.")
+    if review_decisions and not (from_cache or from_trial or render_only):
+        raise ValueError("Apply review decisions only to cached transcriptions with --from-cache.")
     cache_source = from_cache or from_trial
     if render_only and cache_source is None:
         if source is not None and Path(source).is_dir():
@@ -1361,6 +1446,9 @@ def build(
             engine=engine,
         )
         config.check_cancelled()
+        decisions = checks.load_decisions(review_decisions, cached.sha256 if cached.source_pdf else None, cached.pages)
+        if accuracy != "fast" and cached.source_pdf is None:
+            raise ValueError("Thorough and fidelity-first require the original PDF. Supply it with --from-cache.")
         if plan:
             print(
                 console.info(
@@ -1379,6 +1467,8 @@ def build(
             _stage_compile_and_publish(
                 destination=destination,
                 title=cached.title,
+                accuracy=accuracy,
+                decisions=decisions,
                 source_check=(cached.source_pdf, cached.sha256) if doc else None,
                 pages=cached.pages,
                 outline=cached.outline,
@@ -1455,6 +1545,8 @@ def build(
     config.check_cancelled()
     if plan:
         if effective_engine == "ocria":
+            if accuracy != "fast":
+                print(console.info("Additional regional OCRia checks use one slot after full-page extraction."))
             print(console.info(f"OCRia: {spec['slots']} slot(s), MTP {spec['mtp']}, "
                                f"{spec['context_size']} total context, {spec['max_tokens']} max output per page"))
         with pdfium.PdfDocument(source) as doc:
@@ -1487,12 +1579,15 @@ def build(
                 from . import localvault_ocria_benchmark as ocria
 
                 pages = ocria.extract_pages(source, doc, numbers, cache, spec)
+                if accuracy != "fast":
+                    ocria.regional_readings(doc, pages, cache, spec, all_pages=accuracy == "fidelity-first")
                 outline = source_outline(doc, numbers, source.stem)
             config.check_cancelled()
             engine_meta = spec if effective_engine == "ocria" else {"digital": True}
             _stage_compile_and_publish(
                 destination=destination,
                 title=source.stem,
+                accuracy=accuracy,
                 pages=pages,
                 outline=outline,
                 doc=doc,
@@ -1530,6 +1625,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", nargs="?", type=Path)
     parser.add_argument("--engine", choices=("auto", "ocria", "digital"), default="auto")
+    parser.add_argument("--accuracy", choices=checks.MODES, default="fast",
+                        help="Thorough adds comparisons. Fidelity-first shows originals until reviewed.")
+    parser.add_argument("--review-decisions", type=Path, help="Apply source-bound page decisions offline")
     parser.add_argument("--plan", action="store_true", help="Check files and page selection without inference")
     parser.add_argument("--from-trial", type=Path, help="Rebuild selected OCRia trial pages offline")
     parser.add_argument("--from-cache", type=Path, help="Render from a completed notebook or compatible legacy cache offline")
@@ -1628,6 +1726,8 @@ def main():
             ocria_slots=args.ocria_slots or "auto",
             ocria_mtp=4 if args.ocria_mtp is None else args.ocria_mtp,
             plan=args.plan,
+            accuracy=args.accuracy,
+            review_decisions=args.review_decisions,
         )
     except KeyboardInterrupt:
         parser.exit(130, "Interrupted. Rerun to resume from cached pages.\n")

@@ -92,6 +92,8 @@ class ResolvedFigure:
     warnings: list[str] = field(default_factory=list)
     source: str = "deterministic"  # "marker" | "digital" | "deterministic" | "vision_fallback" | "fallback"
 
+    link_only: bool = False
+
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         if data["bbox"] is not None:

@@ -28,8 +28,10 @@ def notebook_args(settings):
         raise ValueError("Choose a new output folder name.")
     if settings.get("figure-overrides") and not Path(settings["figure-overrides"]).is_file():
         raise ValueError("Choose an existing figure edits JSON file.")
+    if settings.get("review-decisions") and (not offline or not Path(settings["review-decisions"]).is_file()):
+        raise ValueError("Choose render-only and an existing decisions JSON file.")
     args = ["--from-cache", str(source), "--render-only"] if offline else [str(source), "--engine", engine]
-    for key in ("output", "pages", "theme", "figure-sizing", "figure-overrides",
+    for key in ("output", "pages", "theme", "accuracy", "review-decisions", "figure-sizing", "figure-overrides",
                 "font-size", "margin", "columns", "paper", "heading-family", "main-font", "math-font"):
         if settings.get(key):
             args.extend(["--" + key, settings[key]])
@@ -74,13 +76,15 @@ def show_notebook(parent):
         elif key == "source" and fields["engine"].get() == "render-only":
             path = filedialog.askdirectory(parent=window, title="Completed notebook bundle")
         else:
-            kind = ("PDF", "*.pdf") if key == "source" else ("Figure edits", "*.json")
+            kind = ("PDF", "*.pdf") if key == "source" else ("JSON", "*.json")
             path = filedialog.askopenfilename(parent=window, filetypes=[kind])
         if path:
             fields[key].delete(0, "end")
             fields[key].insert(0, path)
             fields[key].xview_moveto(1)
             if key == "source":
+                compare_button.configure(command=compare)
+                fields["review-decisions"].delete(0, "end")
                 fields["output"].delete(0, "end")
                 fields["output"].insert(0, fresh_folder(path))
                 fields["output"].xview_moveto(1)
@@ -96,7 +100,7 @@ def show_notebook(parent):
         fields[key] = widget
         inputs.append(widget)
         widget.grid(row=row, column=col+1, sticky="ew", padx=7)
-        if key in ("source", "output", "figure-overrides"):
+        if key in ("source", "output", "figure-overrides", "review-decisions"):
             button = ttk.Button(frame, text="Browse…", command=lambda: browse(key))
             button.grid(row=row, column=col+2, sticky="ew", columnspan=1 if frame == panel else 2)
             inputs.append(button)
@@ -117,6 +121,20 @@ def show_notebook(parent):
     ttk.Button(panel, text="Sample", command=lambda: open_path(
         ROOT / "examples/notebook-themes" / (fields["theme"].get() + ".png"))).grid(row=6, column=2, sticky="ew")
 
+    field(panel, 7, "accuracy", "Accuracy", ("fast", "thorough", "fidelity-first"))
+    accuracy_hint = tk.StringVar(window)
+    ttk.Label(panel, textvariable=accuracy_hint, wraplength=455).grid(row=8, columnspan=3, sticky="w", pady=3)
+
+    def update_accuracy(_event=None):
+        mode = fields["accuracy"].get()
+        note = {"fast": "Check the draft for repeated passages and numeric tables.",
+                "thorough": "Compare possible missing figures and equations.",
+                "fidelity-first": "Show original pages until you approve or correct each draft."}[mode]
+        if mode != "fast" and fields["engine"].get() in ("auto", "ocria"):
+            note += " OCRia may run extra regional passes."
+        accuracy_hint.set(note)
+
+    fields["accuracy"].bind("<<ComboboxSelected>>", update_accuracy)
     advanced = ttk.Frame(panel)
     advanced.columnconfigure((1, 3), weight=1)
     field(advanced, 0, "slots", "OCRia slots", ("auto", "1", "2"))
@@ -130,9 +148,11 @@ def show_notebook(parent):
     field(advanced, 4, "heading-family", "Headings", ("", "serif", "sans"))
     field(advanced, 4, "figure-sizing", "Figure sizing", ("", "bounded", "proportional"), 2)
     field(advanced, 5, "figure-overrides", "Crop/caption JSON")
-    ttk.Label(advanced, text="Blank layout fields use the selected theme.").grid(row=6, columnspan=4, sticky="w")
+    field(advanced, 6, "review-decisions", "Decisions JSON")
+    ttk.Label(advanced, text="Blank layout fields use the selected theme.").grid(row=7, columnspan=4, sticky="w")
 
     def engine_changed(_event=None):
+        update_accuracy()
         engine = fields["engine"].get()
         source_label.set("Bundle folder" if engine == "render-only" else "Source PDF")
         hint.set({"auto": "Scans may start OCRia. Choose digital to avoid inference.",
@@ -145,9 +165,9 @@ def show_notebook(parent):
     fields["engine"].bind("<<ComboboxSelected>>", engine_changed)
     engine_changed()
     bar = ttk.Frame(panel)
-    bar.grid(row=7, columnspan=3, sticky="ew", pady=6)
+    bar.grid(row=9, columnspan=3, sticky="ew", pady=6)
     log = tk.Text(panel, height=6, width=60, state="disabled", wrap="word", font="TkFixedFont")
-    panel.rowconfigure(9, weight=1)
+    panel.rowconfigure(11, weight=1)
 
     def resize():
         window.update_idletasks()
@@ -166,15 +186,56 @@ def show_notebook(parent):
     show_options = tk.BooleanVar(window)
     show_log = tk.BooleanVar(window)
     ttk.Checkbutton(bar, text="Advanced settings", variable=show_options,
-                    command=lambda: toggle(advanced, 8, show_options)).pack(side="left")
+                    command=lambda: toggle(advanced, 10, show_options)).pack(side="left")
     ttk.Checkbutton(bar, text="Show log", variable=show_log,
-                    command=lambda: toggle(log, 9, show_log)).pack(side="left", padx=12)
+                    command=lambda: toggle(log, 11, show_log)).pack(side="left", padx=12)
     progress = ttk.Progressbar(panel, mode="indeterminate")
     ttk.Label(panel, textvariable=status, width=1, wraplength=500).grid(
-        row=11, columnspan=3, sticky="ew", pady=6)
+        row=13, columnspan=3, sticky="ew", pady=6)
     links = ttk.Frame(panel)
     actions = ttk.Frame(panel)
-    actions.grid(row=13, columnspan=3, sticky="e", pady=(6, 0))
+    actions.grid(row=15, columnspan=3, sticky="e", pady=(6, 0))
+
+    def compare():
+        bundle = destination if destination and (destination / "review.json").is_file() else None
+        if fields["engine"].get() == "render-only" and fields["source"].get().strip():
+            bundle = Path(fields["source"].get().strip())
+        if not bundle:
+            selected = filedialog.askdirectory(parent=window, title="Notebook bundle to review")
+            if not selected:
+                return
+            bundle = Path(selected)
+        open_review(bundle)
+
+    def open_review(bundle):
+        from notebook_export.review_gui import show_review
+
+        def saved(path):
+            prior = json.loads((bundle / "review.json").read_text(encoding="utf-8"))
+            fields["accuracy"].set(prior.get("accuracy_mode", "fast"))
+            if prior.get("theme") in fields["theme"]["values"]:
+                fields["theme"].set(prior["theme"])
+            fields["engine"].set("render-only")
+            engine_changed()
+            for key, value in (("source", bundle), ("output", fresh_folder(bundle)),
+                               ("pages", ""), ("review-decisions", path)):
+                fields[key].delete(0, "end")
+                fields[key].insert(0, str(value))
+                fields[key].xview_moveto(1)
+            show_options.set(True)
+            toggle(advanced, 10, show_options)
+            status.set("Decisions saved. Export to a new folder to apply them without inference.")
+
+        try:
+            review = show_review(window, bundle, saved)
+            review.transient(window)
+            review.grab_set()
+        except (OSError, ValueError, KeyError, ImportError, TypeError, RuntimeError) as exc:
+            messagebox.showerror("Cannot compare notebook", str(exc), parent=window)
+
+    compare_button = ttk.Button(panel, text="Compare…", command=compare)
+    compare_button.grid(row=7, column=2, sticky="ew")
+    inputs.append(compare_button)
 
     def cancel():
         if window.busy and cancel_button.instate(["!disabled"]):
@@ -197,23 +258,26 @@ def show_notebook(parent):
         cancel_button.state(["disabled"])
         if process.returncode:
             show_log.set(True)
-            toggle(log, 9, show_log)
+            toggle(log, 11, show_log)
             status.set("Interrupted. Rerun to reuse saved pages." if process.returncode == 130
                        else "Stopped. See the log for details.")
         elif plan:
             show_log.set(True)
-            toggle(log, 9, show_log)
+            toggle(log, 11, show_log)
             status.set("Plan complete. No export was started.")
         else:
             status.set("Export complete. Compare the transcription with the source.")
             try:
                 report = json.loads((destination / "review.json").read_text(encoding="utf-8"))
+                held = report.get("original_pages", [])
                 missing = [n for n, p in report["pages"].items() if p.get("incomplete")]
                 flagged = report.get("review_flags_by_source_page", {})
                 warnings = len(report.get("warnings", []))
                 if flagged or warnings:
                     status.set(f"Review flagged pages ({len(flagged)}) and compiler warnings ({warnings}). "
                                "OCR accuracy is unmeasured.")
+                if held:
+                    status.set(f"Showing {len(held)} original page(s). Choose Compare to review the draft.")
                 if missing:
                     status.set("Incomplete source pages: " + ", ".join(missing) + ". Retry in a new folder.")
             except (OSError, ValueError, KeyError, AttributeError):
@@ -223,7 +287,8 @@ def show_notebook(parent):
                 path = destination / name
                 if path.exists():
                     ttk.Button(links, text=label, command=lambda p=path: open_path(p)).pack(side="left", padx=1)
-            links.grid(row=12, columnspan=3, sticky="w")
+            compare_button.configure(command=lambda bundle=destination: open_review(bundle))
+            links.grid(row=14, columnspan=3, sticky="w")
             fields["output"].delete(0, "end")
             fields["output"].insert(0, fresh_folder(fields["source"].get()))
         resize()
@@ -247,6 +312,7 @@ def show_notebook(parent):
                 control.cleanup()
             messagebox.showerror("Notebook", str(exc), parent=window)
             return
+        compare_button.configure(command=compare)
         window.busy = True
         for widget in inputs:
             widget.state(["disabled"])
@@ -258,7 +324,7 @@ def show_notebook(parent):
         log.delete("1.0", "end")
         log.configure(state="disabled")
         status.set("Checking plan…" if plan else "Starting export…")
-        progress.grid(row=10, columnspan=3, sticky="ew")
+        progress.grid(row=12, columnspan=3, sticky="ew")
         progress.start()
         resize()
         events = queue.Queue()

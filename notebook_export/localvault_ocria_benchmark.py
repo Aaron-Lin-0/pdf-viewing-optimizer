@@ -533,3 +533,67 @@ def extract_pages(source, doc, numbers, cache, spec):
         print(console.warn(f"OCRia completed with {len(incomplete)} incomplete page(s): "
                            f"{', '.join(map(str, incomplete))}. Original evidence retained; rerun with a fresh output folder to retry."), flush=True)
     return result
+
+
+def regional_readings(doc, pages, cache, spec, *, all_pages=False):
+    """Read overlapping bands independently, without modifying first-pass checkpoints."""
+    from .accuracy import equations, fingerprint, numeric_table, repeated_span
+    from .localvault_figures import extract_figure_markers
+
+    pending = []
+    for number, entry in pages.items():
+        raw = entry["raw_markdown"]
+        if entry.get("incomplete") or not (all_pages or equations(raw) or numeric_table(raw)
+                                           or repeated_span(raw) or extract_figure_markers(raw, number)):
+            continue
+        entry["region_readings"] = []
+        with closing(doc[number-1]) as page:
+            w, h = page.get_size()
+        for side in (0, 1):
+            bounds = (0, 420*side, 1000, 580+420*side) if h >= w else (420*side, 0, 580+420*side, 1000)
+            signature = profile_hash({"version": 1, "spec": spec, "page": number, "bbox": bounds,
+                                      "raw": fingerprint(raw)})
+            folder = cache / "regions" / signature
+            record = safe_load_json_cache(folder / "reading.json", "regional OCR")
+            if (isinstance(record, dict) and record.get("signature") == signature
+                    and isinstance(record.get("markdown"), str) and record["markdown"].strip()
+                    and record.get("sha256") == fingerprint(record["markdown"])):
+                entry["region_readings"].append(dict(record, bbox=list(bounds)))
+            else:
+                pending.append((number, bounds, signature, folder))
+    if not pending:
+        return
+    models = [config.OCRIA_MODEL_DIR/name for name in FILES]
+    prompt = config.OCRIA_PROMPT.read_text(encoding="utf-8")
+    print(console.info(f"Checking {len(pending)} source regions with OCRia, one slot."), flush=True)
+    try:
+        wait_for_idle()
+        with requests.Session() as session:
+            session.trust_env = False
+            with server(models, cache / "regional-server", session, config.OCRIA_SERVER,
+                        image_limit=spec["image_ceiling"], slots=1, mtp=spec["mtp"]) as url:
+                for n, box, signature, folder in pending:
+                    config.check_cancelled()
+                    folder.mkdir(parents=True, exist_ok=True)
+                    with closing(doc[n-1]) as page:
+                        w, h = page.get_size()
+                        x, y, r, b = box
+                        scale = min(300/72, (4_100_000/(w*h*.58))**.5)
+                        crop = (x*w/1000, (1000-b)*h/1000, (1000-r)*w/1000, y*h/1000)
+                        with closing(page.render(scale=scale, crop=crop, draw_annots=True)) as bitmap:
+                            image = bitmap.to_pil().convert("RGB")
+                    print(console.info(f"Regional OCRia page {n}, bounds {box}"), flush=True)
+                    try:
+                        with image, page_progress(n):
+                            transcribe(session, url, image, prompt, folder)
+                        text = (folder / "raw.md").read_text(encoding="utf-8")
+                        record = dict(markdown=text, bbox=list(box), signature=signature, sha256=fingerprint(text))
+                        atomic_write_json(folder / "reading.json", record)
+                        pages[n]["region_readings"].append(record)
+                    except (ValueError, requests.RequestException) as exc:
+                        pages[n]["warnings"].append(f"Region {box} could not be checked: {exc}")
+    except (OCRiaServerStartupError, RuntimeError, requests.RequestException) as exc:
+        print(console.warn(f"Regional comparison unavailable: {exc}"), flush=True)
+    for number in {task[0] for task in pending}:
+        if len(pages[number]["region_readings"]) != 2:
+            pages[number]["warnings"].append("Incomplete regional comparison. Check original page.")

@@ -313,7 +313,10 @@ def evaluate(data, refs, page=None):
             continue
         if not n.isdigit() or n not in pages or not checks:
             raise ValueError(f"Missing source page or checks: {n}")
-        result[n] = score(pages[n]["rows"], checks)
+        inspection = pages[n].get("inspection", {})
+        result[n] = score(inspection.get("corrected_rows", pages[n]["rows"]), checks)
+        if inspection.get("presentation") == "original":
+            result[n]["scope"] = "withheld draft, not published transcription"
     if not result:
         raise ValueError("No checks for selected page")
     return {

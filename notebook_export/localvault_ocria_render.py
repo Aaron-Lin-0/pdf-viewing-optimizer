@@ -180,6 +180,8 @@ def render_page_markdown(cleaned_md, *, figure_markers=None, resolved_figures=No
         alt = _escape_md_alt(fig.caption)
         if marker.is_mermaid:
             out.append(marker.raw_text.rstrip() + f"\n\n![{alt}]({asset_rel})")
+        elif fig.link_only:
+            out.append(f"[Check diagram on original page {fig.page}]({asset_rel})")
         elif fig.uncertain:
             fb_rel = (fig.fallback_rel or fig.asset_rel).replace("\\", "/")
             out.append(f"![{alt}]({asset_rel})\n\n*Uncertain diagram boundary — see [source page {fig.page}]({fb_rel}).*")
@@ -192,6 +194,8 @@ def render_page_markdown(cleaned_md, *, figure_markers=None, resolved_figures=No
 
 def _figure_tex_block(marker, fig, width_fraction=None) -> str:
     asset_rel = fig.asset_rel.replace("\\", "/")
+    if fig.link_only and not marker.is_mermaid:
+        return rf"\par\hyperlink{{appendix-p{fig.page}}}{{Check diagram on original page {fig.page}}}\par"
     caption = notebook_caption_tex(fig.caption)
     uncertain_flag = "1" if fig.uncertain else "0"
     lv_fig = rf"\lvfigure{{{asset_rel}}}{{{caption}}}{{{fig.page}}}{{{uncertain_flag}}}"
