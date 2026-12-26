@@ -92,12 +92,13 @@ BASE = {
     "A": (0,0,0,1,0,0), "K": (0,0,0,0,1,0), "mol": (0,0,0,0,0,1),
     "N": (1,1,-2,0,0,0), "Pa": (1,-1,-2,0,0,0), "J": (1,2,-2,0,0,0),
     "W": (1,2,-3,0,0,0), "Hz": (0,0,-1,0,0,0), "V": (1,2,-3,-1,0,0),
-    "rad": ZERO,
+    "rad": ZERO, "speed": (0,1,-1,0,0,0),
 }
 SCALES = {"km": ("m", 1000), "cm": ("m", F(1,100)), "mm": ("m", F(1,1000)),
           "g": ("kg", F(1,1000)), "kN": ("N", 1000), "kPa": ("Pa", 1000),
           "MPa": ("Pa", 1000000), "hr": ("s", 3600), "h": ("s", 3600),
-          "min": ("s", 60), "kW": ("W", 1000), "kJ": ("J", 1000)}
+          "ft": ("m", F("0.3048")), "sec": ("s", 1), "kph": ("speed", F(5,18)),
+    "min": ("s", 60), "kW": ("W", 1000), "kJ": ("J", 1000)}
 
 
 def dimensions(a, b, factor=1):
@@ -128,7 +129,7 @@ def unit(text):
     return d, scale
 
 
-SYMBOL = r"(?:\\[a-zA-Z]+|[a-zA-Z])(?:_(?:\{[a-zA-Z0-9]+\}|[a-zA-Z0-9]))?"
+SYMBOL = r"(?:\\[a-zA-Z]+|[a-zA-Z])(?:_(?:\{(?:\\[a-zA-Z]+|[a-zA-Z0-9])+[ 0-9]*\}|\\[a-zA-Z]+|[a-zA-Z0-9]))?"
 GREEK = set("alpha beta gamma delta epsilon theta mu nu xi pi rho sigma tau phi psi omega Delta Gamma Pi Omega Phi Psi varphi eta kappa lambda zeta".split())
 TOKEN = re.compile(r"\d+(?:\.\d+)?|" + SYMBOL + r"|[^\s]")
 UNIT = re.compile(r"\\(?:text|mathrm)\{([a-zA-Z0-9 /.*^{}-]+?)\}(?!\})")
@@ -140,11 +141,13 @@ def canon(s):
 
 
 def clean(s):
+    s = re.sub(r"\\q?quad\s*\\text\{(?:for |where |at |is |which |\\?text|\\?\()[^{}]*\}\s*$", "", s)
     s = re.sub(r"\\(?:left|right|displaystyle|quad|qquad)\b|\\[,;! ]", "", s)
     s = re.sub(r"\\(?:dfrac|tfrac)\b", r"\\frac", s)
     s = re.sub(r"\\(?:times|cdot)\b", "*", s)
     s = re.sub(r"\\(?:vec|hat|mathbf|overrightarrow)\s*\{("+SYMBOL+r")\}", r"\1", s)
     s = re.sub(r"\\(?:vec|hat)\s*([A-Za-z])", r"\1", s)
+    s = re.sub(r"\\text\{\s*\([^{}]*\)\s*\}\s*$", "", s)
     return s.replace("−", "-").replace("×", "*").strip()
 
 
@@ -180,6 +183,14 @@ class Parser:
 
         if len(text) > 600 or re.search(r"[\ue000-\uf8ff]", text):
             raise Unsupported("expression limit")
+        def trig(m):
+            name = m[1]+"("+m[3]+")"
+            token = chr(0xe000+len(self.special))
+            self.special[token] = Rational({(name,): F(1)}, ONE), ZERO
+            self.symbols.add(name)
+            return token+(m[2] or "")
+
+        text = re.sub(r"\\(sin|cos|tan)\b(\^(?:\d|\{\d\}))?\s*("+SYMBOL+r")", trig, text)
         self.tokens = TOKEN.findall(UNIT.sub(convert, text))
         if not self.tokens or len(self.tokens) > 120:
             raise Unsupported("missing or long expression")
@@ -341,6 +352,29 @@ def load_units(path):
     return data
 
 
+def check_conversion(text, issues):
+    parts = re.split(r"\\(?:rightarrow|to)\b|→", text)
+    if len(parts) != 2:
+        return False
+    left, right = parts[0].split("=")[-1].strip(), parts[1].strip()
+    if right.startswith(r"\boxed{") and right.endswith("}"):
+        right = right[7:-1]
+    a, b = quantity(left), quantity(right)
+    if not a or not b or a[1] is None or b[1] is None:
+        return False
+    if a[1] != b[1]:
+        issues.append("Conversion changes physical dimension.")
+    else:
+        digits = QUANTITY.fullmatch(right)[1]
+        places = len(digits.partition(".")[2])
+        tail = right[len(digits):].strip()
+        label = UNIT.fullmatch(tail)
+        tolerance = F(1,2*10**places)*unit(label[1] if label else tail)[1]
+        if abs(a[0]-b[0]) > tolerance:
+            issues.append("Converted value differs beyond rounding to the displayed precision.")
+    return True
+
+
 def analyze(texts, declarations=None):
     """Analyze independent equations and explicit continuations in one page."""
     units, values, definitions = {}, {}, {}
@@ -357,6 +391,19 @@ def analyze(texts, declarations=None):
         result.append(row)
         try:
             text = clean(expr)
+            # Compare components only along a single explicit Cartesian axis.
+            axes = set(re.findall(r"\\hat\s*\{([ijk])\}", expr))
+            if len(axes) == 1 and len(re.findall(r"\\hat\b", expr)) == 1:
+                suffix = r"\\hat\s*\{[ijk]\}\s*$"
+                if re.search(suffix, expr) and len(re.findall(r"\\text\{[^{}]+\}", expr)) == 1:
+                    text = clean(re.sub(suffix, "", expr))
+                    row["checks"].append("scalar component along "+next(iter(axes)))
+            if check_conversion(text, issues):
+                row["checks"].append("unit conversion")
+                row["status"] = "review" if issues else "analyzed"
+                prior = None
+                continue
+            text = re.sub(r"^\\(?:Rightarrow|Longrightarrow|implies)\s*", "", text)
             if re.search(r"\\q?quad\b", expr) and all("=" in part for part in re.split(r"\\q?quad\b", expr)):
                 raise Unsupported("separate equations in one display")
             if text.startswith(r"\boxed{") and text.endswith("}"):
@@ -369,11 +416,20 @@ def analyze(texts, declarations=None):
                 prior["right"] = right
                 row["status"] = "review" if issues else "analyzed"
                 continue
-            if m := re.fullmatch(r"\\frac\{d([a-zA-Z])\}\{d([a-zA-Z])\}\s*=\s*(.+)", text):
-                right = Parser(m[3].split("=")[-1], units, issues).parse()[0]
+            if m := re.fullmatch(r"\\frac\{d([a-zA-Z])\}\{d([a-zA-Z])\}\s*=\s*(.+)", text.split(r"\Rightarrow")[-1].strip()):
+                terms = m[3].split("=")
+                if any(re.search(r"[a-zA-Z0-9]\([a-zA-Z]\)", t) for t in terms):
+                    raise Unsupported("function in a derivative")
+                right = Parser(terms[0], units, issues).parse()[0]
+                for part in terms[1:]:
+                    simplified = Parser(part, units, issues).parse()[0]
+                    row["checks"].append("derivative simplification")
+                    if right.minus(simplified).top:
+                        issues.append("Derivative step differs algebraically. Check signs and powers.")
+                    right = simplified
                 prior = dict(right=right, derivative=(m[1], m[2]))
                 row["checks"].append("derivative recorded")
-                row["status"] = "review" if issues else "unresolved"
+                row["status"] = "review" if issues else ("analyzed" if len(terms) > 1 else "unresolved")
                 continue
             if m := re.fullmatch(r"([A-Za-z])\(([A-Za-z])\)\s*=\s*([^=]+)", text):
                 if prior and prior.get("derivative") == (m[1], m[2]):
@@ -381,9 +437,14 @@ def analyze(texts, declarations=None):
                     row["checks"].append("derivative to integral")
                     if right.derivative(m[2]).minus(prior["right"]).top:
                         issues.append("Differentiation does not recover the previous derivative. Check powers and signs.")
-                    prior = None
+                    prior = dict(right=right)
                     row["status"] = "review" if issues else "analyzed"
                     continue
+                # A function definition can precede a line beginning with "=".
+                prior = dict(right=Parser(m[3], units, issues).parse()[0])
+                row["checks"].append("function recorded")
+                row["status"] = "review" if issues else "unresolved"
+                continue
             if re.search(r"\\frac\{d[A-Za-z]\}\{d[A-Za-z]\}|[A-Za-z]\([a-zA-Z]\)", text):
                 raise Unsupported("differential or function notation")
             if r"\Rightarrow" in text and len(set(re.findall(SYMBOL, text))) > 20:
@@ -437,7 +498,7 @@ def analyze(texts, declarations=None):
                         previous = residual.top
                     if not residual.top:
                         row["checks"].append("algebraic identity")
-                    if j and residual.top:
+                    if j and residual.top and not variable(parts[j+1]):
                         try:
                             residual.value(values)
                         except KeyError:
@@ -465,13 +526,18 @@ def analyze(texts, declarations=None):
                             pass
                 if (previous is not None and len(parts) == 2 and prior and len(symbols) >= 2
                         and prior.get("symbols") == symbols and name and prior.get("name") != name
-                        and prior.get("name") is not None and not q):
+                        and "numerator" in prior and not q):
                     row["checks"].append("adjacent rearrangement")
                     if not proportional(prior["numerator"], previous):
                         issues.append("Adjacent equations use the same symbols but are not simple rearrangements.")
                 prior = dict(right=expressions[-1][0], symbols=symbols, name=name, numerator=previous)
                 if name and q:
                     values[name] = q[0]
+                elif name and len(parts) == 2 and not symbols - {name} and not any(
+                        name in term for poly in (expressions[1][0].top, expressions[1][0].bottom) for term in poly):
+                    values[name] = expressions[1][0].value({})
+                    if expressions[1][1] is not None:
+                        units[name] = expressions[1][1]
                 elif name and len(parts) == 2:
                     definitions[name] = expressions[-1][0]
                     values.pop(name, None)

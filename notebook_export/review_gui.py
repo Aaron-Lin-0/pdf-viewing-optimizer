@@ -22,7 +22,8 @@ def save_decisions(path, digest, records):
                   ensure_ascii=False, indent=2)
 
 
-def show_review(parent, folder, on_save):
+def show_review(parent, folder, on_save, on_retry=None):
+    from .review_tools import EquationPanel, read_photo
     from PIL import ImageTk
     from pypdf import PdfReader
     import pypdfium2 as pdfium
@@ -116,17 +117,49 @@ def show_review(parent, folder, on_save):
     drafts = {}
     dirty = False
 
+    def prepare_retry(path, n, box):
+        if dirty or editor.edit_modified():
+            messagebox.showinfo("Review", "Save your decisions before starting another job.", parent=window)
+            return
+        if on_retry and messagebox.askyesno("Prepare OCR retry",
+                "Prepare a live one-page OCRia run with this extra crop? Export starts inference. "
+                "The previous bundle will remain unchanged.", parent=window):
+            window.destroy()
+            on_retry(path, n, box)
+
+    math_panel = EquationPanel(window, tabs, canvas, folder, source, prepare_retry)
+    layer = ttk.Combobox(top, width=11, state="readonly")
+    layer.pack(side="left", padx=6)
+    layer.bind("<<ComboboxSelected>>", lambda e: draw())
+
     def draw(_event=None):
         if canvas.winfo_width() < 10:
             return
         factor = {"Fit": 1, "2x": 2, "3x": 3}[zoom.get()]
-        canvas.photo = render(source, int(active), max(300, canvas.winfo_width()-4)*factor,
-                              max(350, canvas.winfo_height()-4)*factor)
+        audit = pages[active].get("inspection", {})
+        views = audit.get("layers", {}).get("views", {})
+        width = max(300, canvas.winfo_width()-4)*factor
+        height = max(350, canvas.winfo_height()-4)*factor
+        if layer.get() in views:
+            canvas.photo = read_photo(window, folder, views[layer.get()], width, height)
+        else:
+            canvas.photo = render(source, int(active), width, height)
         w, h = canvas.photo.width(), canvas.photo.height()
         canvas.delete("all")
         canvas.create_image(0, 0, anchor="nw", image=canvas.photo)
         canvas.configure(scrollregion=(0, 0, w, h))
-        if overlay.get():
+        if math_panel.box:
+            l,t,r,b = math_panel.box
+            canvas.create_rectangle(l*w/1000,t*h/1000,r*w/1000,b*h/1000,
+                                    tags="selection", outline="#8623aa", width=2)
+        if layer.get() == "Coverage":
+            colors = {"associated":"#008447", "figure":"#0755aa", "uncertain":"#c68700","unmapped":"#bd1717"}
+            canvas.create_rectangle(0,0,w,h,fill="#aaaaaa",stipple="gray25",outline="")
+            for area in audit.get("coverage", {}).get("regions", []):
+                x,y,r,b = area["bbox"]
+                canvas.create_rectangle(x*w/1000,y*h/1000,r*w/1000,b*h/1000,
+                                        outline=colors[area["state"]],width=2)
+        elif overlay.get():
             regions = pages[active].get("inspection", {}).get("graphic_regions", [])
             for item in report.get("figures", {}).get(active, []) + regions:
                 if not item.get("bbox") or item.get("covered_by_crop"):
@@ -144,6 +177,12 @@ def show_review(parent, folder, on_save):
             drafts[active] = editor.get("1.0", "end-1c")
         active = current.get()
         page = pages[active]
+        audit = page.get("inspection", {})
+        mode = layer.get()
+        choices = ["Original", "Coverage", *audit.get("layers", {}).get("views", {})]
+        layer.configure(values=choices)
+        layer.set(mode if mode in choices else "Original")
+        math_panel.reset(active, page)
         record = records.get(active, {})
         editor.delete("1.0", "end")
         editor.insert("1.0", drafts.get(active, record.get("markdown", page["raw_markdown"])))
@@ -153,6 +192,18 @@ def show_review(parent, folder, on_save):
         flags.set(f"Page {active}   •   {record.get('action', 'Undecided')}   •   "
                   + (items[0] if items else "Check the source even when no issue was detected."))
         checks = [*items, *page.get("warnings", [])]
+        if audit.get("unit_assumptions"):
+            checks.append("Units: "+json.dumps(audit["unit_assumptions"]))
+        if audit.get("coverage"):
+            checks.append("Coverage: green associated, blue crop, yellow uncertain, red unmapped, gray background. "
+                          "Regions are approximate. "+json.dumps(audit["coverage"]["counts"]))
+        for key, phrases in audit.get("prose", {}).items():
+            if phrases:
+                checks.extend([key.replace("_"," ")+" prose:", *phrases])
+        for item in page.get("verifier", {}).get("readings", []):
+            checks.append(f"Second model {item['bbox']}: {item['verdict']} — {item['reason']}")
+        for item in page.get("detail_readings", []):
+            checks.extend([f"Focused crop {item['bbox']}", item["markdown"]])
         comparison = page.get("inspection", {}).get("equation_comparison")
         if comparison:
             for key in ("full_only", "region_only"):
@@ -187,6 +238,16 @@ def show_review(parent, folder, on_save):
         editor.edit_modified(False)
         drafts.pop(active, None)
         load()
+
+    def next_flag():
+        start = numbers.index(active)
+        for n in numbers[start+1:]+numbers[:start+1]:
+            if n not in records and report.get("review_flags_by_source_page", {}).get(n):
+                current.set(n)
+                load()
+                tabs.select(1)
+                return
+        flags.set("No undecided flagged pages. Other pages still need review.")
 
     def save():
         if editor.edit_modified() or drafts:
@@ -224,6 +285,7 @@ def show_review(parent, folder, on_save):
     bottom.grid(row=3, columnspan=2, sticky="ew", padx=8, pady=6)
     for label, action in (("Accept draft", "accept"), ("Use correction", "edit"), ("Keep original", "original")):
         ttk.Button(bottom, text=label, command=lambda a=action: choose(a)).pack(side="left", padx=3)
+    ttk.Button(bottom, text="Next issue", command=next_flag).pack(side="left", padx=4)
     ttk.Button(bottom, text="Save decisions…", command=save).pack(side="right")
     window.protocol("WM_DELETE_WINDOW", close)
     timer = None

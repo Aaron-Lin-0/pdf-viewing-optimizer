@@ -1,0 +1,135 @@
+"""Synthetic engineering review cases. No real models, source notes or network."""
+from contextlib import nullcontext, closing
+from pathlib import Path
+from importlib.util import find_spec
+from unittest.mock import patch, Mock
+import json
+import shutil
+import tempfile
+import unittest
+
+if not all(find_spec(m) for m in ("pymupdf","httpx","requests","cv2","numpy","pdfplumber","yaml","jinja2")):
+    raise unittest.SkipTest("Install notebook requirements")
+
+import pymupdf
+import pypdfium2 as pdfium
+from PIL import Image, ImageDraw
+
+from notebook_export import accuracy, config, equation_review, focused_ocr, review_tools, source_evidence
+from notebook_export import localvault_ocria_benchmark as ocr
+from notebook_gui import notebook_args
+
+
+class EvidenceTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.pdf = self.root/"example.pdf"
+        with pymupdf.open() as doc:
+            page = doc.new_page(width=400, height=500)
+            page.insert_text((60,80), "Pressure and velocity", fontsize=17)
+            page.draw_line((40,110),(180,110), color=(1,0,0), width=3)
+            page.draw_rect((60,160,200,260), width=2)
+            page.insert_text((90,225), "F = m a", fontsize=18)
+            doc.save(self.pdf)
+        with pdfium.PdfDocument(self.pdf) as doc, closing(doc[0]) as page:
+            self.image = source_evidence.crop_page(page,(0,0,1000,1000),limit=500_000)
+        self.addCleanup(self.image.close)
+
+    def test_path_views_and_coverage(self):
+        with pymupdf.open(self.pdf) as doc:
+            page = doc[0]
+            result = source_evidence.layers(page,self.image,[],self.root,1)
+            native = source_evidence.native_lines(page)
+        self.assertGreaterEqual(result["path_count"], 2)
+        self.assertEqual(result["colored_paths"], 1)
+        self.assertTrue((self.root/"colored-1.png").is_file())
+        self.assertTrue((self.root/"paths-1.jsonl.gz").is_file())
+        raw = "Pressure and velocity\n\n$$F=ma$$"
+        rows = source_evidence.coverage_map(self.image,raw,[],[],[],native)
+        self.assertIn("unmapped", rows["counts"])
+        region = rows["regions"][0]
+        result = source_evidence.coverage_map(self.image, raw, [], [{"bbox":region["bbox"],"markdown":"$$F=ma$$"}], [])
+        self.assertIn("associated", result["counts"])
+        self.assertTrue(source_evidence.targets(self.image, 2))
+
+    def test_unit_file_and_advanced_controls(self):
+        path = self.root/"units.json"
+        path.write_text(json.dumps({"p":"Pa","V":"m/s"}))
+        opts = {"engine":"ocria","source":str(self.pdf),"output":str(self.root/"new"),
+                "accuracy":"thorough","units-file":str(path),"independent":True,
+                "retry-region":"10,20,400,600","slots":"auto","mtp":"4"}
+        args = notebook_args(opts)
+        self.assertIn("--independent",args)
+        self.assertIn("--retry-region",args)
+        self.assertIn("--units-file",args)
+        with self.assertRaises(ValueError):
+            notebook_args(dict(opts,accuracy="fast"))
+        a = accuracy.inspect(r"$$p+V=0$$",[],[],[],advanced=True,units={"p":"Pa","V":"m/s"})
+        self.assertIn("incompatible", str(a["issues"]))
+
+    def test_personal_examples_only_when_saved(self):
+        self.assertFalse(list(self.root.glob("example-*.json")))
+        self.assertEqual(review_tools.similar_examples(self.root,self.image),[])
+        review_tools.save_example(self.root,self.image,"a")
+        review_tools.save_example(self.root,self.image,"b")
+        self.assertEqual(review_tools.similar_examples(self.root,self.image),["a","b"])
+        self.assertEqual(len(list(self.root.glob("example-*.json"))),2)
+
+    def test_independent_reading_rejects_unstructured_answer(self):
+        session = Mock()
+        response = session.post.return_value
+        choice = dict(finish_reason="stop",message={"content":"correct"})
+        response.json.return_value = {"choices":[choice]}
+        with self.assertRaises(ValueError):
+            focused_ocr.assess(session,"mock",self.image,"draft")
+        choice["message"]["content"] = json.dumps(dict(verdict="uncertain",reason="cropped exponent"))
+        self.assertEqual(focused_ocr.assess(session,"mock",self.image,"draft")["verdict"],"uncertain")
+        self.assertFalse(session.post.call_args.kwargs["allow_redirects"])
+
+    def test_focused_and_verifier_cache_are_independent(self):
+        prompt = self.root/"prompt"
+        prompt.write_text("Read")
+        pages = {1:dict(raw_markdown="$$a=b$$",warnings=[],region_readings=[dict(markdown="$$a=c$$")])}
+        def read(session,url,image,prompt,folder,**kwargs):
+            (folder/"raw.md").write_text("$$a=c$$")
+        spec = ocr.notebook_profile(ocr.ocria_spec(), 1)
+        models = ([self.root/"model", self.root/"projector"],["1"*64,"2"*64])
+        with pdfium.PdfDocument(self.pdf) as doc, patch.object(ocr,"wait_for_idle"), \
+                patch.object(ocr,"server", side_effect=lambda *a,**kw:nullcontext("mock")) as server, \
+                patch.object(config,"OCRIA_PROMPT",prompt), patch.object(ocr,"transcribe",side_effect=read), \
+                patch.object(focused_ocr, "assess",return_value=dict(verdict="mismatch",reason="subscript")):
+            for _ in range(2):
+                focused_ocr.focused_pass(doc,pages,self.root,spec,verifier=models)
+            self.assertEqual(server.call_count,2)
+            self.assertEqual(pages[1]["verifier"]["readings"][0]["verdict"],"mismatch")
+            self.assertEqual(pages[1]["raw_markdown"],"$$a=b$$")
+            focused_ocr.focused_pass(doc,pages,self.root,spec,retry_box=[10,20,800,300])
+            self.assertEqual(server.call_count,3)
+
+    def test_prose_and_visual_features(self):
+        raw = "The pipe is fixed to a rotating frame."
+        bands = [{"markdown":raw+" An extra line is visible below this sketch."}]
+        self.assertTrue(accuracy.compare_prose(raw,bands)["region_only"])
+        self.assertEqual(accuracy.compare_prose(raw,[{"markdown":raw}])["region_only"],[])
+        self.assertIsNone(equation_review.safe_formula(r"\input{secret}"))
+        self.assertEqual(source_evidence.signature(r"\int x_2^2dx")["integrals"],1)
+        with Image.new("RGB",(400,200),"white") as image:
+            d = ImageDraw.Draw(image)
+            for y in (40,100,160):
+                d.line((160,y,240,y),fill="black",width=3)
+            self.assertTrue(source_evidence.structure(image)["bars"])
+
+    @unittest.skipUnless(shutil.which("xelatex"), "XeLaTeX required")
+    def test_real_equation_render_and_crop_comparison(self):
+        raw = r"$$a=\frac{b_1}{c^2}$$"
+        audit = accuracy.inspect(raw,[],[],[],advanced=True)
+        page = {"inspection":audit, "detail_readings":[dict(bbox=[0,0,1000,500],markdown=raw)]}
+        with pdfium.PdfDocument(self.pdf) as doc:
+            equation_review.previews(self.root,{1:page},doc)
+        row = audit["math_review"][0]
+        self.assertTrue((self.root/row["preview"]).exists())
+        self.assertEqual(row["notation"]["fractions"],1)
+        self.assertIn("source_structure",row)
+        self.assertIn("rendered_structure",row)

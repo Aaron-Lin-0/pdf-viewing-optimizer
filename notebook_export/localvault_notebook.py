@@ -919,6 +919,30 @@ def build_sources(
             readings = entry.get("region_readings", [])
             audit = checks.inspect(raw, assets, candidates, readings, entry.get("digital", False),
                                    advanced=accuracy != "fast", units=units)
+            from . import source_evidence as evidence
+            details = entry.get("detail_readings", [])
+            if snapshot:
+                with Image.open(snapshot) as reference:
+                    native = []
+                    if placement_source is not None:
+                        native = evidence.native_lines(placement_source[n-1])
+                        audit["layers"] = evidence.layers(placement_source[n-1], reference, candidates,
+                                                          folder/"evidence", n)
+                    audit["coverage"] = evidence.coverage_map(reference, raw, assets, details, readings, native)
+            elif doc is not None:
+                with closing(doc[n-1]) as pdfpage, evidence.crop_page(
+                        pdfpage, [0,0,1000,1000], limit=1_440_000, dpi=150) as reference:
+                    audit["coverage"] = evidence.coverage_map(reference, raw, assets, details, readings)
+            if details:
+                audit["detail_comparison"] = checks.compare_readings(raw, details)
+                if audit["detail_comparison"]["region_only"]:
+                    audit["issues"].append("A focused crop contains a different expression. Compare the original.")
+            audit["prose"] = checks.compare_prose(raw, readings)
+            if audit["prose"]["region_only"]:
+                audit["issues"].append("Regional reading contains prose missing or changed in the draft.")
+            for reading in entry.get("verifier", {}).get("readings", []):
+                if reading["verdict"] != "match":
+                    audit["issues"].append(f"Independent reading {reading['verdict']}: {reading['reason'][:240]}")
             audit["expanded_crops"] = expanded
             entry["inspection"] = audit
             if action in ("accept", "edit"):
@@ -1314,6 +1338,10 @@ def _stage_compile_and_publish(
             figure_overrides=edits,
             vision_fallback=vision_fallback,
         )
+        if accuracy != "fast":
+            from .equation_review import previews
+            config.check_cancelled()
+            previews(folder, pages, doc)
         if edits:
             ids = [f["figure_id"] for group in fig_report.values() for f in group]
             for key in edits:
@@ -1413,6 +1441,8 @@ def build(
     accuracy="fast",
     review_decisions=None,
     units_file=None,
+    independent=False,
+    retry_region=None,
     plan=False,
 ):
     config.check_cancelled()
@@ -1431,6 +1461,10 @@ def build(
         raise ValueError("Choose thorough or fidelity-first for engineering units.")
     if accuracy not in checks.MODES:
         raise ValueError("Unknown notebook accuracy mode.")
+    if (independent or retry_region) and (accuracy == "fast" or engine != "ocria" or from_cache or from_trial or render_only):
+        raise ValueError("Independent and crop readings require live OCRia in thorough or fidelity-first mode.")
+    if retry_region:
+        retry_region = list(_get_figures_api().validate_norm_box(retry_region))
     if review_decisions and not (from_cache or from_trial or render_only):
         raise ValueError("Apply review decisions only to cached transcriptions with --from-cache.")
     cache_source = from_cache or from_trial
@@ -1545,6 +1579,10 @@ def build(
             available = range(1, len(probe_doc) + 1)
             selected = select_page_numbers(available, page_spec) if page_spec else list(available)
             count = len(selected)
+        if retry_region and count != 1:
+            raise ValueError("Select exactly one source page to retry a region.")
+        from . import focused_ocr
+        verifier = focused_ocr.verifier_pair() if independent else None
         spec = ocria.notebook_profile(ocria.preflight_ocria(localize_figures=localize_figures),
                                       count, slots=ocria_slots, mtp=ocria_mtp)
         cache = cache / "ocria" / ("profile-" + ocria.profile_hash(spec)[:16])
@@ -1593,6 +1631,8 @@ def build(
                 pages = ocria.extract_pages(source, doc, numbers, cache, spec)
                 if accuracy != "fast":
                     ocria.regional_readings(doc, pages, cache, spec, all_pages=accuracy == "fidelity-first")
+                    focused_ocr.focused_pass(doc, pages, cache, spec, thorough=accuracy == "thorough",
+                                             verifier=verifier, retry_box=retry_region)
                 outline = source_outline(doc, numbers, source.stem)
             config.check_cancelled()
             engine_meta = spec if effective_engine == "ocria" else {"digital": True}
@@ -1640,6 +1680,9 @@ def main():
     parser.add_argument("--engine", choices=("auto", "ocria", "digital"), default="auto")
     parser.add_argument("--accuracy", choices=checks.MODES, default="fast",
                         help="Thorough adds comparisons. Fidelity-first shows originals until reviewed.")
+    parser.add_argument("--independent", action="store_true", help="Use an additional configured local vision model")
+    parser.add_argument("--retry-region", type=float, nargs=4, metavar=("LEFT","TOP","RIGHT","BOTTOM"),
+                        help="Read a selected displayed crop on one page (0..1000)")
     parser.add_argument("--units-file", type=Path, help="JSON mapping LaTeX symbols to SI units")
     parser.add_argument("--review-decisions", type=Path, help="Apply source-bound page decisions offline")
     parser.add_argument("--plan", action="store_true", help="Check files and page selection without inference")
@@ -1743,6 +1786,8 @@ def main():
             accuracy=args.accuracy,
             review_decisions=args.review_decisions,
             units_file=args.units_file,
+            independent=args.independent,
+            retry_region=args.retry_region,
         )
     except KeyboardInterrupt:
         parser.exit(130, "Interrupted. Rerun to resume from cached pages.\n")

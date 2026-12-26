@@ -30,12 +30,22 @@ def notebook_args(settings):
         raise ValueError("Choose an existing figure edits JSON file.")
     if settings.get("review-decisions") and (not offline or not Path(settings["review-decisions"]).is_file()):
         raise ValueError("Choose render-only and an existing decisions JSON file.")
+    if settings.get("units-file") and settings.get("accuracy") == "fast":
+        raise ValueError("Select thorough or fidelity-first for units checks.")
+    if settings.get("units-file") and not Path(settings["units-file"]).is_file():
+        raise ValueError("Choose an existing units JSON file.")
     args = ["--from-cache", str(source), "--render-only"] if offline else [str(source), "--engine", engine]
-    for key in ("output", "pages", "theme", "accuracy", "review-decisions", "figure-sizing", "figure-overrides",
+    for key in ("output", "pages", "theme", "accuracy", "units-file", "review-decisions", "figure-sizing", "figure-overrides",
                 "font-size", "margin", "columns", "paper", "heading-family", "main-font", "math-font"):
         if settings.get(key):
             args.extend(["--" + key, settings[key]])
     if engine == "ocria":
+        if settings.get("accuracy") == "fast" and (settings.get("independent") or settings.get("retry-region")):
+            raise ValueError("Select thorough or fidelity-first for additional readings.")
+        if settings.get("independent"):
+            args.append("--independent")
+        if settings.get("retry-region"):
+            args.extend(["--retry-region", *settings["retry-region"].split(",")])
         args.extend(["--ocria-slots", settings["slots"], "--ocria-mtp", settings["mtp"]])
     return args
 
@@ -70,6 +80,8 @@ def show_notebook(parent):
     hint = tk.StringVar(window)
     source_label = tk.StringVar(window)
 
+    independent = tk.BooleanVar(window)
+
     def browse(key):
         if key == "output":
             path = filedialog.asksaveasfilename(parent=window, title="Name a new folder", confirmoverwrite=False)
@@ -83,6 +95,9 @@ def show_notebook(parent):
             fields[key].insert(0, path)
             fields[key].xview_moveto(1)
             if key == "source":
+                fields["retry-region"].state(["!disabled"])
+                fields["retry-region"].delete(0, "end")
+                engine_changed()
                 compare_button.configure(command=compare)
                 fields["review-decisions"].delete(0, "end")
                 fields["output"].delete(0, "end")
@@ -100,7 +115,7 @@ def show_notebook(parent):
         fields[key] = widget
         inputs.append(widget)
         widget.grid(row=row, column=col+1, sticky="ew", padx=7)
-        if key in ("source", "output", "figure-overrides", "review-decisions"):
+        if key in ("source", "output", "figure-overrides", "review-decisions", "units-file"):
             button = ttk.Button(frame, text="Browse…", command=lambda: browse(key))
             button.grid(row=row, column=col+2, sticky="ew", columnspan=1 if frame == panel else 2)
             inputs.append(button)
@@ -149,7 +164,13 @@ def show_notebook(parent):
     field(advanced, 4, "figure-sizing", "Figure sizing", ("", "bounded", "proportional"), 2)
     field(advanced, 5, "figure-overrides", "Crop/caption JSON")
     field(advanced, 6, "review-decisions", "Decisions JSON")
-    ttk.Label(advanced, text="Blank layout fields use the selected theme.").grid(row=7, columnspan=4, sticky="w")
+    field(advanced, 7, "units-file", "Units JSON")
+    field(advanced, 8, "retry-region", "Retry crop")
+    verify = ttk.Checkbutton(advanced, text="Second local model", variable=independent)
+    verify.grid(row=8, column=2, columnspan=2, sticky="w")
+    inputs.append(verify)
+    ttk.Label(advanced, text="Blank fields inherit the theme. Retry and second model require OCRia.").grid(
+        row=9, columnspan=4, sticky="w")
 
     def engine_changed(_event=None):
         update_accuracy()
@@ -159,6 +180,10 @@ def show_notebook(parent):
                   "digital": "Use embedded text and PDF figures.",
                   "ocria": "Use local OCRia. Check model setup with Plan only.",
                   "render-only": "Reuse a saved transcription without inference."}[engine])
+        verify.configure(state="normal" if engine == "ocria" else "disabled")
+        fields["retry-region"].configure(state="normal" if engine == "ocria" else "disabled")
+        if engine != "ocria":
+            independent.set(False)
         for key in ("slots", "mtp"):
             fields[key].configure(state="readonly" if engine == "ocria" else "disabled")
 
@@ -226,8 +251,21 @@ def show_notebook(parent):
             toggle(advanced, 10, show_options)
             status.set("Decisions saved. Export to a new folder to apply them without inference.")
 
+        def retry(path, number, box):
+            fields["engine"].set("ocria")
+            fields["accuracy"].set("thorough")
+            engine_changed()
+            for key, value in (("source", path), ("output", fresh_folder(path)), ("pages", number),
+                               ("review-decisions", ""), ("figure-overrides", ""),
+                               ("retry-region", ",".join(map(str, box)))):
+                fields[key].delete(0, "end")
+                fields[key].insert(0, str(value))
+            show_options.set(True)
+            toggle(advanced, 10, show_options)
+            status.set("Ready to retry a selected region. Export notebook starts a live one-page run.")
+
         try:
-            review = show_review(window, bundle, saved)
+            review = show_review(window, bundle, saved, retry)
             review.transient(window)
             review.grab_set()
         except (OSError, ValueError, KeyError, ImportError, TypeError, RuntimeError) as exc:
@@ -299,6 +337,7 @@ def show_notebook(parent):
             return
         try:
             settings = {k: w.get().strip() for k, w in fields.items()}
+            settings["independent"] = independent.get()
             args = notebook_args(settings)
             destination = Path(settings["output"]).absolute()
             control = tempfile.TemporaryDirectory(prefix='notebook-control-')

@@ -227,3 +227,32 @@ def expand_embedded_crops(figures, regions, snapshot):
         figures[index-1] = replace(figure, bbox=box, source="embedded context",
                                    asset_rel=f"assets/{target.name}")
     return expanded
+
+
+def compare_prose(raw, readings):
+    """Find unanchored word runs, excluding equations, markup, diagrams and numeric tables."""
+    from .localvault_ocria_benchmark import MATH
+
+    def words(s):
+        s = MATH.sub(" ", s)
+        s = re.sub(r"<table\b.*?</table>|!\[[^\]]*\]|<!--.*?-->|<[^>]+>", " ", s, flags=re.I|re.S)
+        return re.findall(r"[^\W\d_]+", s.casefold())
+
+    def missing(tokens, other):
+        spans = []
+        cursor = 0
+        for i in range(len(tokens)-5):
+            if tuple(tokens[i:i+6]) not in other:
+                if spans and cursor == i:
+                    spans[-1] += " "+tokens[i+5]
+                else:
+                    spans.append(" ".join(tokens[i:i+6]))
+                cursor = i+1
+        return spans
+
+    def runs(seq):
+        return set(zip(*(seq[i:] for i in range(6))))
+    draft = words(raw)
+    bands = [words(r["markdown"]) for r in readings]
+    return {"region_only": [phrase for b in bands for phrase in missing(b, runs(draft))],
+            "draft_only": missing(draft, set().union(*(runs(b) for b in bands))) if bands else []}

@@ -51,3 +51,13 @@ class MathTests(unittest.TestCase):
         self.assertTrue(bad[2]["issues"])
         self.assertTrue(analyze(["F=ma", "m=Fa"])[1]["issues"])
         self.assertFalse(analyze(["F=ma", "m=F/a"])[1]["issues"])
+
+    def test_quantity_conversion_rounding_and_components(self):
+        a, b = analyze([r"\dot{m}=7201\text{ kg/hr}\rightarrow\boxed{2.00\text{ kg/sec}}",
+                        r"\dot{m}=7201\text{ kg/hr}\rightarrow\boxed{20.00\text{ kg/sec}}"])
+        self.assertEqual(a["checks"], ["unit conversion"])
+        self.assertFalse(a["issues"])
+        self.assertTrue(b["issues"])
+        rows = analyze([r"V_1=30\text{ kph }\hat{i}", r"V_2=10\text{ kph }\hat{i}",
+                        r"W=V_1-V_2=40\text{ kph }\hat{i}"])
+        self.assertIn("Numerical substitution", str(rows[2]["issues"]))

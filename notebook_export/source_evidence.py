@@ -1,0 +1,256 @@
+"""Source-space evidence for review. Derived layers are never the publication source."""
+from contextlib import closing
+from collections import Counter
+import gzip
+import json
+import re
+
+import cv2
+import numpy as np
+from PIL import Image, ImageDraw
+
+from . import config
+from .localvault_figures import norm_to_pixel_box
+from .accuracy import equations
+from .localvault_notebook_score import normalize
+
+
+def crop_page(page, box, *, limit=4_100_000, dpi=450):
+    """Crop directly from PDFium, retaining annotations and the displayed orientation."""
+    w, h = page.get_size()
+    x, y, r, b = box
+    if not (0 <= x < r <= 1000 and 0 <= y < b <= 1000):
+        raise ValueError("Invalid review region")
+    width, height = w*(r-x)/1000, h*(b-y)/1000
+    scale = min(dpi/72, (limit/(width*height))**.5, 5200/max(width, height))
+    with closing(page.render(scale=scale, crop=(x*w/1000, (1000-b)*h/1000, (1000-r)*w/1000, y*h/1000),
+                             draw_annots=True)) as bitmap:
+        return bitmap.to_pil().convert("RGB")
+
+
+def ink_mask(image):
+    gray = cv2.cvtColor(np.asarray(image.convert("RGB")), cv2.COLOR_RGB2GRAY)
+    return cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+                                 cv2.THRESH_BINARY_INV, 35, 14)
+
+
+def line_regions(image):
+    """First group nearby ink, then form candidate lines around aligned components."""
+    sample = image.copy()
+    sample.thumbnail((1200, 1200))
+    mask = ink_mask(sample)
+    h, w = mask.shape
+    kernel = np.ones((max(3, h//160), max(6, w//55)), np.uint8)
+    merged = cv2.dilate(mask, kernel)
+    count, _, stats, _ = cv2.connectedComponentsWithStats(merged)
+    rows = []
+    for x, y, width, height, area in stats[1:]:
+        if area < 24:
+            continue
+        x, y, width, height = map(int, (x, y, width, height))
+        box = [round(1000*x/w), round(1000*y/h), round(1000*(x+width)/w), round(1000*(y+height)/h)]
+        line = mask[y:y+height, x:x+width]
+        density = float(np.mean(line > 0))
+        if density < .002:
+            continue
+        likely = .10*w < width and 8 <= height < .18*h and width > 1.6*height
+        bars = cv2.morphologyEx(line, cv2.MORPH_OPEN, np.ones((1, max(10, w//40)), np.uint8))
+        score = int(np.count_nonzero(line)) + 2*int(np.count_nonzero(bars))
+        rows.append(dict(bbox=box, pixels=int(np.count_nonzero(line)), candidate=likely, score=score))
+    return sorted(rows, key=lambda v: (v["bbox"][1], v["bbox"][0]))
+
+
+def targets(image, limit):
+    ranked = sorted((row for row in line_regions(image) if row["candidate"]),
+                    key=lambda r: -r["score"])
+    boxes = []
+    for row in ranked[:limit]:
+        x, y, r, b = row["bbox"]
+        pad = max(8, (b-y)//4)
+        boxes.append([max(0, x-14), max(0, y-pad), min(1000, r+14), min(1000, b+pad)])
+    return boxes
+
+
+def fraction_inside(box, outer):
+    x, y, r, b = box
+    l, t, u, v = outer
+    return max(0, min(r, u)-max(x, l))*max(0, min(b, v)-max(y, t))/max(1, (r-x)*(b-y))
+
+
+def coverage_map(image, raw, figures, readings, bands, native=()):
+    """Report geometric associations only. Gray canvas provides the unclassified context."""
+    rows = line_regions(image)
+    matched = {normalize(e) for e in equations(raw)}
+    confirmed = [a["bbox"] for a in readings if any(normalize(e) in matched for e in equations(a["markdown"]))]
+    recognized = [a["bbox"] for a in native if a["text"] in raw]
+    crops = [a["bbox"] for a in figures if a.get("bbox") and not a.get("uncertain")
+             and not a.get("link_only") and a["asset_type"] != "full_page_fallback"]
+    disputed = [a["bbox"] for a in readings if a["bbox"] not in confirmed]
+    for row in rows:
+        box = row["bbox"]
+        if any(fraction_inside(box, b) >= .85 for b in crops):
+            tag = "figure"
+        elif any(fraction_inside(box, b) >= .8 for b in disputed):
+            tag = "uncertain"
+        elif any(fraction_inside(box, b) >= .8 for b in confirmed + recognized):
+            tag = "associated"
+        elif any(fraction_inside(box, a["bbox"]) >= .85 and a["markdown"].strip() for a in bands):
+            tag = "uncertain"
+        else:
+            tag = "unmapped"
+        row["state"] = tag
+    return {"regions": rows, "counts": dict(Counter(row["state"] for row in rows)),
+            "meaning": "Candidate ink associations, not transcription accuracy or proof of complete coverage."}
+
+
+def native_lines(page):
+    import pymupdf
+    records = []
+    for span in page.get_texttrace():
+        if span.get("type") not in (0, 1) or span.get("opacity", 1) <= 0:
+            continue
+        text = "".join(chr(c[0]) for c in span["chars"] if 0 <= c[0] <= 0x10ffff).strip()
+        if len(text) < 3:
+            continue
+        rect = pymupdf.Rect(span["bbox"])*page.rotation_matrix & page.rect
+        if not rect.is_empty:
+            records.append({"text": text, "bbox": [round(1000*x/d) for x,d in zip(
+                rect, (page.rect.width, page.rect.height)*2)]})
+    return records
+
+
+def layers(page, image, regions, folder, n):
+    """Preserve vector commands and widths separately from approximate display masks."""
+    import pymupdf
+    folder.mkdir(exist_ok=True, parents=True)
+    size = image.size
+    sx, sy = size[0]/page.rect.width, size[1]/page.rect.height
+    rot = page.rotation_matrix
+    ink = Image.new("L", size)
+    color = Image.new("L", size)
+    gray = Image.new("RGB", size, "white")
+    pens = (ImageDraw.Draw(ink), ImageDraw.Draw(color))
+
+    def point(xy):
+        p = pymupdf.Point(xy)*rot
+        return round(p.x*sx), round(p.y*sy)
+
+    def stroke(part):
+        if part[0] == "l":
+            return [point(part[1]), point(part[2])]
+        if part[0] == "c":
+            a, b, c, d = map(point, part[1:])
+            return [tuple(round((1-t)**3*a[j]+3*(1-t)**2*t*b[j]+3*(1-t)*t*t*c[j]+t**3*d[j])
+                          for j in (0, 1)) for t in (i/10 for i in range(11))]
+        if part[0] == "re":
+            r = pymupdf.Rect(part[1])
+            return [point(p) for p in (r.tl, r.tr, r.br, r.bl, r.tl)]
+        return []
+
+    path = folder/f"paths-{n}.jsonl.gz"
+    count = chromatic = 0
+    with gzip.open(path, "xt", encoding="utf8") as stream:
+        for obj in page.get_cdrawings():
+            if count % 2048 == 0:
+                config.check_cancelled()
+            rgb = obj.get("color") or obj.get("fill") or ()
+            if not rgb or min(rgb) > .94:
+                continue
+            width = obj.get("width") or 1
+            colored = len(rgb) == 3 and max(rgb)-min(rgb) > .16
+            stream.write(json.dumps({k: obj.get(k) for k in ("seqno", "items", "color", "fill", "width", "layer")},
+                                    separators=(",", ":"), default=list)+"\n")
+            count += 1
+            chromatic += int(colored)
+            for part in obj["items"]:
+                points = stroke(part)
+                if points:
+                    for pen in pens[:1+int(colored)]:
+                        pen.line(points, fill=255, width=max(2, min(100, round(width*sx)+2)))
+    views = {}
+    for key, mask in (("paths", ink), ("colored", color)):
+        if mask.getbbox():
+            name = f"{key}-{n}.png"
+            with Image.composite(image, gray, mask) as layer:
+                layer.save(folder/name)
+            views[key] = "evidence/"+name
+    # Original embedded pixels without the PDF pen overlays, when resolvable.
+    slides = Image.new("RGB", size, "white")
+    images = 0
+    stamps = {}
+    for annot in page.annots(types=[pymupdf.PDF_ANNOT_STAMP]):
+        if annot.rect.get_area() >= page.rect.get_area()*.004:
+            stamps[tuple(round(v) for v in annot.rect)] = annot.xref
+    for info in page.get_image_info(xrefs=True):
+        rect = (pymupdf.Rect(info["bbox"])*rot)
+        ratio = rect.get_area()/page.rect.get_area()
+        ref = info.get("xref")
+        if not .004 <= ratio < .85 or info["width"]*info["height"] > 16_000_000:
+            continue
+        a, b, c, d, *_ = info["transform"]
+        if b or c or a <= 0 or d <= 0 or page.rotation or not page.rect.intersects(rect):
+            continue
+        x, y, r, v = point((rect.x0, rect.y0))+point((rect.x1, rect.y1))
+        if not (0 < r-x <= 2*size[0] and 0 < v-y <= 2*size[1]):
+            continue
+        try:
+            if ref:
+                pix = pymupdf.Pixmap(page.parent, ref)
+            else:
+                stamp = stamps.get(tuple(round(v) for v in info["bbox"]))
+                if not stamp:
+                    continue
+                pix = page.load_annot(stamp).get_pixmap(matrix=pymupdf.Matrix(sx, sy), alpha=False)
+            if not pix.colorspace:
+                continue
+            if pix.colorspace.n != 3:
+                pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
+            with Image.frombytes("RGBA" if pix.alpha else "RGB", (pix.width,pix.height), pix.samples) as im:
+                slides.paste(im.resize((r-x, v-y)), (x,y))
+            images += 1
+        except (ValueError, RuntimeError):
+            continue
+    if images:
+        name = f"images-{n}.png"
+        slides.save(folder/name)
+        views["images"] = "evidence/"+name
+    return {"path_count": count, "colored_paths": chromatic, "views": views, "images": images,
+            "commands": "evidence/"+path.name, "order": "PDF draw sequence, not capture timestamps",
+            "rotation": page.rotation, "cropbox": list(page.cropbox),
+            "embedded_regions": [item["bbox"] for item in regions if item.get("kind") == "embedded image"]}
+
+
+def structure(image):
+    """Scale-independent visual hints, including bars with ink on both sides."""
+    im = image.copy()
+    im.thumbnail((1000, 350))
+    mask = ink_mask(im)
+    h, w = mask.shape
+    lines = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((1, max(12, w//18)), np.uint8))
+    _, _, components, _ = cv2.connectedComponentsWithStats(lines)
+    bars = []
+    for x, y, width, height, _ in components[1:]:
+        margin = max(3, h//12)
+        if height*5 > width or y < margin or y+height+margin > h:
+            continue
+        above = mask[max(0, y-h//2):y-1, x:x+width]
+        below = mask[y+height+1:y+height+h//2, x:x+width]
+        if np.any(above) and np.any(below):
+            bars.append([round(float((x+width/2)/w), 2), round(float(y/h), 2)])
+    ys, xs = np.nonzero(mask)
+    if not len(xs):
+        return {"bars": [], "ink": False}
+    _, _, boxes, _ = cv2.connectedComponentsWithStats(mask)
+    letters = [(x,y,a,b) for x,y,a,b,area in boxes[1:] if area >= 5 and a < .4*w]
+    base = float(np.median([y+b for _,y,_,b in letters])) if letters else h/2
+    typical = float(np.median([b for _,_,_,b in letters])) if letters else h/2
+    upper = sum(int(y+b < base-.5*typical and b < typical) for _,y,_,b in letters)
+    lower = sum(int(y > base-.25*typical and b < typical) for _,y,_,b in letters)
+    return {"bars": bars, "ink": True, "raised_components": upper, "lowered_components": lower,
+            "baseline": round(base/h, 2), "components": len(letters)}
+
+
+def signature(expr):
+    return dict(fractions=len(re.findall(r"\\(?:d|t)?frac\b", expr)), superscripts=expr.count("^"),
+                subscripts=expr.count("_"), integrals=sum(len(s)-3 for s in re.findall(r"\\i+nt", expr)),
+                parentheses=[expr.count("("), expr.count(")")], equalities=expr.count("="))

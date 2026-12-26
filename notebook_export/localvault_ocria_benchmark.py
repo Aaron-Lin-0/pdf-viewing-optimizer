@@ -68,13 +68,13 @@ class OCRiaServerStartupError(RuntimeError):
 
 
 @contextmanager
-def server(models, folder, session, executable, *, image_limit=16384, mtp4_pair=False, slots=1, mtp=0):
+def server(models, folder, session, executable, *, image_limit=16384, mtp4_pair=False, slots=1, mtp=0, alias="ocria"):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     url = f"http://127.0.0.1:{port}"
     cmd = [str(executable), "-m", str(models[0]), "--mmproj", str(models[1]),
-           "--host", "127.0.0.1", "--port", str(port), "--alias", "ocria",
+           "--host", "127.0.0.1", "--port", str(port), "--alias", alias,
            "--jinja", "-c", "32768", "-fa", "on", "-np", "1", "-ngl", "99",
            "--image-max-tokens", str(image_limit), "--no-context-shift"]
     if mtp4_pair:   # Maintain the historical benchmark entry point.
@@ -90,7 +90,7 @@ def server(models, folder, session, executable, *, image_limit=16384, mtp4_pair=
     folder.mkdir(exist_ok=True, parents=True)
     atomic_write_json(folder / "command.json", cmd)
     log_path = folder / "server.log"
-    print(console.info(f"Loading OCRia: {slots} slot(s), MTP {mtp}, log: {log_path}"), flush=True)
+    print(console.info(f"Loading {alias if alias != 'ocria' else 'OCRia'}: {slots} slot(s), MTP {mtp}, log: {log_path}"), flush=True)
     with log_path.open("wb") as log:
         try:
             proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)
@@ -106,7 +106,7 @@ def server(models, folder, session, executable, *, image_limit=16384, mtp4_pair=
                 except requests.RequestException:
                     ready = False
                 if ready:
-                    print(console.ok(f"OCRia model ready ({slots} slot(s), MTP {mtp})"), flush=True)
+                    print(console.ok(f"{alias if alias != 'ocria' else 'OCRia'} model ready ({slots} slot(s), MTP {mtp})"), flush=True)
                     yield url + "/v1/chat/completions"
                     return
                 if attempt and attempt % 10 == 0:
