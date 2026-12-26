@@ -1400,7 +1400,7 @@ class ViewingCopyGuiTests(unittest.TestCase):
                     self.assertTrue(0 < midpoint < 100)
                     labels = [root.getvar(str(child['textvariable'])) for child in descendants(root)
                               if isinstance(child, ttk.Label) and child['textvariable']]
-                    self.assertIn(f'Overall inspection · {int(midpoint)}% (approx.)', labels)
+                    self.assertIn('1 of 2 drawing pages inspected', labels)
                     self.assertTrue(any(label.startswith('Inspection elapsed: ') for label in labels))
                     finish_pages.set()
                     deadline = time.monotonic() + 3

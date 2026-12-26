@@ -286,68 +286,12 @@ def batch_dialog(parent, text, *, jobs=None, can_start=True):
 
 
 def _export_theme(root):
-    """Use named styles so the picker, review and results share the same controls."""
+    """Inherit native controls, system fonts and high-contrast colors."""
     from tkinter import ttk
     import tkinter.font as tkfont
 
     style = ttk.Style(root)
-    if os.name == 'nt':
-        # Keep the user's native theme and system colors in high contrast mode.
-        import ctypes
-        flags = (ctypes.c_uint32 * 4)(16, 0, 0, 0)
-        if ctypes.windll.user32.SystemParametersInfoW(0x0042, 16, ctypes.byref(flags), 0) and flags[1] & 1:
-            return
-    if 'clam' in style.theme_names():
-        style.theme_use('clam')
-    base = tkfont.nametofont('TkDefaultFont')
-    if os.name == 'nt':
-        base.configure(family='Segoe UI', size=10)
-    family = base.actual('family')
-    text, muted, border = '#18273d', '#52647c', '#d6deea'
-    blue, page, white = '#215aca', '#f3f6fb', '#ffffff'
-    root.configure(background=page)
-    style.configure('.', font='TkDefaultFont', foreground=text, background=white,
-                    bordercolor=border, darkcolor=border, lightcolor=white, focuscolor=blue)
-    style.configure('Page.TFrame', background=page)
-    style.configure('Card.TFrame', borderwidth=1, relief='solid', bordercolor=border)
-    style.configure('Title.TLabel', background=page, font=(family, 17, 'bold'))
-    style.configure('Section.TLabel', font=(family, 12, 'bold'))
-    style.configure('Hint.TLabel', foreground=muted, font=(family, 9))
-    style.configure('Ready.TLabel', foreground='#11664c', font=(family, 10, 'bold'))
-    style.configure('Drop.TFrame', background='#f5f8ff')
-    style.configure('Drop.TLabel', background='#f5f8ff', foreground='#385c95', font=(family, 10, 'bold'))
-    style.configure('TButton', font=(family, 10), padding=(10, 5), relief='solid',
-                    background=white, foreground='#233955', borderwidth=1)
-    style.map('TButton', background=[('disabled', '#f5f7fa'), ('pressed', '#d7e6ff'), ('active', '#ecf3ff')],
-              bordercolor=[('focus', blue), ('active', '#88a7d7')],
-              foreground=[('disabled', '#8795a9')], lightcolor=[('!disabled', white)],
-              darkcolor=[('!disabled', white)])
-    style.configure('Primary.TButton', font=(family, 10, 'bold'), padding=(18, 9), background=blue,
-                    foreground=white, bordercolor=blue, focuscolor=white)
-    fill = [('disabled', '#dce4f0'), ('pressed', '#123b95'), ('active', '#174ebc'), ('!disabled', blue)]
-    style.map('Primary.TButton', foreground=[('disabled', '#60718c'), ('!disabled', white)],
-              background=fill, lightcolor=fill, darkcolor=fill, bordercolor=fill)
-    style.configure('Add.TButton', foreground=blue, font=(family, 10, 'bold'))
-    soft_fill=[('disabled', '#f3f5f8'), ('pressed', '#ccdefc'), ('active', '#dbe9ff'), ('!disabled', '#eaf1ff')]
-    style.map('Add.TButton', background=soft_fill, lightcolor=soft_fill, darkcolor=soft_fill,
-              bordercolor=[('focus', blue), ('!disabled', '#cedffb')])
-    style.configure('TCombobox', padding=(7, 5), arrowsize=14, arrowcolor=muted, bordercolor='#b9c7db')
-    style.map('TCombobox', fieldbackground=[('disabled', page), ('readonly', white)],
-              foreground=[('disabled', muted), ('readonly', text)],
-              selectbackground=[('readonly', white)], selectforeground=[('readonly', text)],
-              background=[('readonly', white)], bordercolor=[('focus', blue), ('active', '#88a7d7')])
-    style.configure('TCheckbutton', padding=(0, 3), indicatormargin=(0, 1, 7, 1))
-    style.map('TCheckbutton', background=[('active', white)], indicatorbackground=[('selected', '#e1ecff')])
-    style.configure('Treeview', rowheight=base.metrics('linespace')+14, indent=3, background=white,
-                    fieldbackground=white, borderwidth=1)
-    style.configure('Treeview.Heading', font=(family, 9, 'bold'), foreground=muted,
-                    background=page, padding=(7, 5), relief='flat')
-    style.map('Treeview', background=[('selected', '#deebff')], foreground=[('selected', '#163f92')])
-    style.configure('Vertical.TScrollbar', arrowsize=12, background='#d6dfed', troughcolor=white,
-                    bordercolor=white, darkcolor=white, lightcolor=white, arrowcolor=muted)
-    style.configure('Horizontal.TProgressbar', troughcolor='#e5ebf4', background=blue,
-                    bordercolor='#e5ebf4', lightcolor=blue, darkcolor=blue, thickness=7)
-    root.option_add('*TCombobox*Listbox.font', 'TkDefaultFont')
+    style.configure('Treeview', rowheight=tkfont.nametofont('TkDefaultFont').metrics('linespace') + 5)
 
 
 def main(initial_paths=()):
@@ -358,7 +302,7 @@ def main(initial_paths=()):
     from tkinter import filedialog, messagebox, ttk
 
     app_name='PDF Viewing Optimizer (Rust)' if os.environ.get('PDF_RUST_BACKEND') else 'PDF Viewing Optimizer'
-    root=tk.Tk();root.title(app_name+' — checking setup');root.geometry('944x458')
+    root=tk.Tk();root.title(app_name+' — checking setup');root.geometry('880x350')
     _export_theme(root)
     events=queue.Queue();controller=None;running=False;active_source=None;active_stage=None;setup_ready=False
     closed=False;task_token=0;poll_after=None
@@ -371,33 +315,25 @@ def main(initial_paths=()):
     inspected_pdf=None
     preview_window=refresh_preview=None
     bold=tkfont.nametofont('TkDefaultFont').copy();bold.configure(weight='bold')
-    frame=ttk.Frame(root,padding=(20,16),style='Page.TFrame');frame.grid(sticky='nsew');root.columnconfigure(0,weight=1);root.rowconfigure(0,weight=1)
+    frame=ttk.Frame(root,padding=10,style='Page.TFrame');frame.grid(sticky='nsew');root.columnconfigure(0,weight=1);root.rowconfigure(0,weight=1)
     frame.columnconfigure(0,weight=1);frame.rowconfigure(1,weight=1)
     header=ttk.Frame(frame,style='Page.TFrame')
-    header.grid(row=0,column=0,sticky='ew',pady=(0,14))
+    header.grid(row=0,column=0,sticky='ew',pady=(0,7))
     header.columnconfigure(1,weight=1)
-    icon=tk.Canvas(header,width=32,height=36,highlightthickness=0,
-                   background=ttk.Style(root).lookup('Page.TFrame','background'))
-    icon.grid(row=0,column=0,padx=(0,9))
-    icon.create_polygon(3,2,20,2,29,11,29,34,3,34,fill='#215aca')
-    icon.create_polygon(20,2,20,11,29,11,fill='#bcd4ff')
-    icon.create_line(9,17,23,17,fill='white',width=2)
-    icon.create_line(9,22,23,22,fill='white',width=2)
-    icon.create_line(9,27,18,27,fill='white',width=2)
-    ttk.Label(header,text='Create viewing copies',style='Title.TLabel').grid(row=0,column=1,sticky='w')
+    ttk.Label(header,text='Viewing copies',font=bold).grid(row=0,column=0,sticky='w')
     body=ttk.Frame(frame,style='Page.TFrame')
     body.grid(row=1,column=0,sticky='nsew')
     body.columnconfigure(0,weight=2,minsize=362);body.columnconfigure(1,weight=3);body.rowconfigure(0,weight=1)
 
-    files=ttk.Frame(body,padding=16,style='Card.TFrame')
+    files=ttk.Frame(body,padding=0)
     files.grid(row=0,column=0,sticky='nsew',padx=(0,14))
     files.columnconfigure(0,weight=1);files.rowconfigure(1,weight=1)
     file_title=ttk.Frame(files)
-    file_title.grid(row=0,column=0,columnspan=2,sticky='ew',pady=(0,12))
+    file_title.grid(row=0,column=0,columnspan=2,sticky='ew',pady=(0,5))
     ttk.Label(file_title,text='Source files',style='Section.TLabel').pack(side='left')
     selection_text=tk.StringVar()
     ttk.Label(file_title,textvariable=selection_text,style='Hint.TLabel').pack(side='right')
-    file_list=ttk.Treeview(files,columns=('folder',),height=2,selectmode='extended',takefocus=True)
+    file_list=ttk.Treeview(files,columns=('folder',),height=5,selectmode='extended',takefocus=True)
     file_list.heading('#0',text='File name',anchor='w');file_list.column('#0',width=185,minwidth=85)
     file_list.heading('folder',text='Folder',anchor='w');file_list.column('folder',width=115,minwidth=70)
     file_list.grid(row=1,column=0,sticky='nsew')
@@ -409,26 +345,18 @@ def main(initial_paths=()):
         elif file_list.winfo_manager():
             file_scroll.grid(row=1,column=1,sticky='ns')
     file_list.configure(yscrollcommand=scroll_files)
-    empty=ttk.Frame(files,style='Drop.TFrame',cursor='hand2')
-    empty.grid(row=1,column=0,columnspan=2,sticky='nsew')
-    empty_center=ttk.Frame(empty,style='Drop.TFrame')
-    empty_center.place(relx=.5,rely=.5,anchor='center')
-    drop_color=ttk.Style(root).lookup('Drop.TFrame','background')
-    upload=tk.Canvas(empty_center,width=44,height=38,highlightthickness=0,background=drop_color)
-    upload.pack(pady=(0,6))
-    upload.create_line(7,23,7,32,37,32,37,23,width=2,fill='#5078be',joinstyle='round')
-    upload.create_line(22,25,22,5,width=2,fill='#215aca')
-    upload.create_line(14,13,22,5,30,13,width=2,fill='#215aca',joinstyle='round')
-    empty_hint=ttk.Label(empty_center,text='Choose PDFs or BOOX notes',style='Drop.TLabel')
-    empty_hint.pack()
+    file_bg=ttk.Style(root).lookup('Treeview','fieldbackground') or root.cget('background')
+    empty_hint=ttk.Label(files,background=file_bg,
+                         text='Choose PDFs or BOOX notes',cursor='hand2')
+    empty_hint.grid(row=1,column=0)
     file_actions=ttk.Frame(files)
     file_actions.grid(row=3,column=0,columnspan=2,sticky='ew',pady=(12,0))
 
-    controls=ttk.Frame(body,padding=16,style='Card.TFrame')
+    controls=ttk.Frame(body,padding=0)
     controls.grid(row=0,column=1,sticky='nsew')
     controls.columnconfigure(0,weight=1)
-    controls.rowconfigure(5,weight=1)
-    ttk.Label(controls,text='Copy settings',style='Section.TLabel').grid(row=0,column=0,sticky='w',pady=(0,12))
+    controls.rowconfigure(7,weight=1)
+    ttk.Label(controls,text='Copy settings',style='Section.TLabel').grid(row=0,column=0,sticky='w',pady=(0,5))
     resources=system_resources();worker_count=tk.IntVar(value=min(2,resources['logical_cpu_count']))
     parallel_candidates=tk.BooleanVar(value=False)
     skip_verification=tk.BooleanVar(value=True)
@@ -437,11 +365,17 @@ def main(initial_paths=()):
     resource_text=tk.StringVar()
 
     details_button=ttk.Button(header,text='Show details')
+    notebook = None
     def open_notebook():
+        nonlocal notebook
+        if notebook and notebook.winfo_exists():
+            notebook.lift()
+            return
         from notebook_gui import show_notebook
-        show_notebook(root)
+        notebook = show_notebook(root)
 
     ttk.Button(header, text='LaTeX notebook…', command=open_notebook).grid(row=0, column=2, padx=8)
+    root.bind('<Alt-n>',lambda _event:open_notebook())
     details_button.grid(row=0,column=3,sticky='e')
     details=ttk.Frame(frame,padding=(12,9),style='Card.TFrame')
     details.columnconfigure(1,weight=1);details.rowconfigure(0,weight=1)
@@ -480,7 +414,7 @@ def main(initial_paths=()):
 
     details_button.configure(command=lambda:show_details(not details.winfo_manager()))
 
-    footer=ttk.Frame(frame,padding=(16,11),style='Card.TFrame')
+    footer=ttk.Frame(frame,padding=(0,6))
     footer.grid(row=4,column=0,sticky='ew',pady=(14,0));footer.columnconfigure(0,weight=1)
     current=tk.StringVar(value='Checking setup…')
     current_label=ttk.Label(footer,textvariable=current,wraplength=690,font=bold)
@@ -525,13 +459,8 @@ def main(initial_paths=()):
         current_label.configure(style='Ready.TLabel' if text in ('Ready','Complete') else 'TLabel')
 
     def update_progress():
-        value=batch_done+file_progress/100
-        progress.configure(value=value)
-        label=progress_text(batch_done,batch_total)
-        if batch_total:
-            percent=int(100*value/batch_total)
-            label+=f'  ·  {percent}%'+(' (approx.)' if batch_done<batch_total else '')
-        progress_status.set(label)
+        progress.configure(value=batch_done+file_progress/100)
+        progress_status.set(progress_text(batch_done,batch_total))
 
     def start_checking(label):
         progress_row.grid()
@@ -555,6 +484,7 @@ def main(initial_paths=()):
             dismiss_preview()
         choose_button.configure(state='normal' if enabled else 'disabled')
         clear_button.configure(state='normal' if enabled and selected_paths else 'disabled')
+        update_remove()
         inspect_button.configure(state='normal' if enabled else 'disabled')
         review_button.configure(state='normal' if enabled and selected_paths else 'disabled')
         review_inspected_button.configure(state='normal' if enabled and inspected_pdf else 'disabled')
@@ -643,15 +573,7 @@ def main(initial_paths=()):
             file_list.insert('','end',iid=str(index),text=path.name,values=(folder,))
         count=len(selected_paths)
         selection_text.set(f'{count} {"file" if count==1 else "files"} selected' if count else '')
-        if count:
-            empty.grid_remove()
-            file_list.grid()
-            clear_button.pack(side='right')
-        else:
-            file_list.grid_remove()
-            file_scroll.grid_remove()
-            clear_button.pack_forget()
-            empty.grid()
+        (empty_hint.grid_remove if count else empty_hint.grid)()
 
     def copy_file_paths(_event):
         paths='\n'.join(selected_paths[int(item)] for item in file_list.selection())
@@ -894,7 +816,7 @@ def main(initial_paths=()):
                         # Leave room for the completed input checks and the pending report.
                         percent=10+85*done//total
                         progress.configure(mode='determinate',value=percent)
-                        progress_status.set(f'Overall inspection · {percent}% (approx.)')
+                        progress_status.set(f'{done} of {total} drawing pages inspected')
                         if done==total:set_status('Finishing drawing inspection…')
                         else:set_status(f'Inspecting page {done+1:,} of {total:,}…')
                     elif kind == 'inspection complete':
@@ -1012,6 +934,9 @@ def main(initial_paths=()):
 
     def close():
         nonlocal closed,task_token,poll_after
+        if notebook and notebook.winfo_exists() and notebook.busy:
+            notebook.lift()
+            return
         if controller and not controller.request_close():
             messagebox.showinfo("PDF Viewing Optimizer", "The current file must finish before this window can close.", parent=root)
             return
@@ -1152,7 +1077,7 @@ def main(initial_paths=()):
         if profile_choice.get()==PROFILE_LABELS['bitmap']:
             verification_hint.grid_remove()
         else:
-            verification_hint.configure(text=('Review the copy before using it. Saved files will be marked unverified.'
+            verification_hint.configure(text=('Unverified copy. Clear this box to check the saved PDF.'
                                                if unchecked else 'Verification checks the saved copy against the original.'))
             verification_hint.grid()
         (tune.grid if thorough else tune.grid_remove)()
@@ -1167,9 +1092,15 @@ def main(initial_paths=()):
     choose_button=ttk.Button(file_actions,text='Choose files…',underline=7,command=choose,state='disabled',
                              style='Add.TButton')
     choose_button.pack(side='left',padx=(0,8))
-    for widget in (empty,empty_center,upload,empty_hint):
-        widget.bind('<Button-1>',lambda _event:choose_button.invoke())
+    empty_hint.bind('<Button-1>',lambda _event:choose_button.invoke())
     clear_button=ttk.Button(file_actions,text='Clear selection',command=lambda:select_paths(()),state='disabled')
+    clear_button.pack(side='right')
+    remove_button=ttk.Button(file_actions,text='Remove',command=lambda:remove_files(None),state='disabled')
+    remove_button.pack(side='left')
+    def update_remove(_event=None):
+        enabled = clear_button.instate(['!disabled']) and file_list.selection()
+        remove_button.configure(state='normal' if enabled else 'disabled')
+    file_list.bind('<<TreeviewSelect>>',update_remove)
     review_button=ttk.Button(actions,text='Review and run…',underline=0,command=plan_selected,state='disabled',
                             style='Primary.TButton')
     review_button.grid(row=0,column=0)

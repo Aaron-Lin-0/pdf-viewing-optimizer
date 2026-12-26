@@ -1,8 +1,11 @@
-"""Separate notebook settings. Launch the CLI in its own progress console."""
+"""Separate notebook settings. Stream the optional CLI without importing its dependencies."""
 from pathlib import Path
 import os
 import subprocess
 import threading
+import queue
+import tempfile
+import json
 import sys
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -18,10 +21,16 @@ def notebook_args(settings):
     source = Path(settings["source"])
     if not settings["source"] or not (source.is_dir() if offline else source.is_file()):
         raise ValueError("Choose a bundle folder." if offline else "Choose a source PDF.")
-    if not settings["output"] or Path(settings["output"]).exists():
+    if not offline and source.suffix.lower() != ".pdf":
+        raise ValueError("Choose a source PDF.")
+    output = Path(settings["output"])
+    if not settings["output"] or output.exists() or any(p.is_file() for p in output.parents):
         raise ValueError("Choose a new output folder name.")
+    if settings.get("figure-overrides") and not Path(settings["figure-overrides"]).is_file():
+        raise ValueError("Choose an existing figure edits JSON file.")
     args = ["--from-cache", str(source), "--render-only"] if offline else [str(source), "--engine", engine]
-    for key in ("output", "pages", "theme", "figure-sizing", "figure-overrides"):
+    for key in ("output", "pages", "theme", "figure-sizing", "figure-overrides",
+                "font-size", "margin", "columns", "paper", "heading-family", "main-font", "math-font"):
         if settings.get(key):
             args.extend(["--" + key, settings[key]])
     if engine == "ocria":
@@ -29,95 +38,269 @@ def notebook_args(settings):
     return args
 
 
+def fresh_folder(source):
+    base = Path(os.getenv("NOTEBOOK_OUTPUT") or Path.home() / "Notebooks")
+    stem = Path(source).stem + "-notebook"
+    candidate = base / stem
+    version = 2
+    while candidate.exists():
+        candidate = base / f"{stem}-{version}"
+        version += 1
+    return str(candidate)
+
+
 def show_notebook(parent):
     window = tk.Toplevel(parent)
-    window.title("PDF to LaTeX notebook")
-    panel = ttk.Frame(window, padding=16)
+    window.title("LaTeX notebook")
+    window.transient(parent)
+    window.busy = False
+    panel = ttk.Frame(window, padding=10)
     panel.pack(fill="both", expand=True)
     panel.columnconfigure(1, weight=1)
-    ttk.Label(panel, text="Study transcription only. Check text, equations and figures against the PDF.").grid(
-        row=0, columnspan=3, sticky="w", pady=(0, 12))
-    controls, values = {}, {}
-    themes = sorted(p.stem for p in (ROOT / "notebook_export/templates/notebook/themes").glob("*.yaml"))
-    fields = [
-        ("engine", "Engine", ("auto", "digital", "ocria", "render-only")),
-        ("source", "PDF or bundle", None), ("output", "New folder", None),
-        ("pages", "Pages (blank for all)", None),
-        ("theme", "Theme", ["textbook"] + [t for t in themes if t != "textbook"]),
-        ("figure-sizing", "Figure sizing", ("bounded", "proportional")),
-        ("figure-overrides", "Figure edits (JSON)", None),
-        ("slots", "OCRia slots", ("auto", "1", "2")),
-        ("mtp", "OCRia MTP", ("4", "0", "1", "2", "3", "5", "6", "7", "8")),
-    ]
+    ttk.Label(panel, text="Unverified study transcription. Check text, equations and figures against the PDF.").grid(
+        row=0, columnspan=3, sticky="w", pady=(0, 8))
+    fields = {}
+    inputs = []
+    process = None
+    destination = None
+    control = None
+    status = tk.StringVar(window, "Ready")
+    hint = tk.StringVar(window)
+    source_label = tk.StringVar(window)
 
     def browse(key):
         if key == "output":
             path = filedialog.asksaveasfilename(parent=window, title="Name a new folder", confirmoverwrite=False)
-        elif key == "source" and values["engine"].get() == "render-only":
+        elif key == "source" and fields["engine"].get() == "render-only":
             path = filedialog.askdirectory(parent=window, title="Completed notebook bundle")
         else:
             kind = ("PDF", "*.pdf") if key == "source" else ("Figure edits", "*.json")
             path = filedialog.askopenfilename(parent=window, filetypes=[kind])
         if path:
-            values[key].set(path)
+            fields[key].delete(0, "end")
+            fields[key].insert(0, path)
+            fields[key].xview_moveto(1)
             if key == "source":
-                values["output"].set(str(Path(os.getenv("NOTEBOOK_OUTPUT", Path.home() / "Notebooks")) / (Path(path).stem + "-notebook")))
+                fields["output"].delete(0, "end")
+                fields["output"].insert(0, fresh_folder(path))
+                fields["output"].xview_moveto(1)
 
-    for row, (key, label, choices) in enumerate(fields, 1):
-        ttk.Label(panel, text=label).grid(row=row, column=0, sticky="w", pady=4)
-        var = values[key] = tk.StringVar(window, choices[0] if choices else "")
-        widget = (ttk.Combobox(panel, textvariable=var, values=choices, state="readonly") if choices
-                  else ttk.Entry(panel, textvariable=var, width=46))
-        controls[key] = widget
-        widget.grid(row=row, column=1, sticky="ew", padx=8)
+    def field(frame, row, key, label, choices=None, col=0):
+        options = {"textvariable": label} if isinstance(label, tk.StringVar) else {"text": label}
+        ttk.Label(frame, **options).grid(row=row, column=col, sticky="w", pady=3)
+        if choices:
+            widget = ttk.Combobox(frame, name=key, values=choices, state="readonly", width=15)
+            widget.current(0)
+        else:
+            widget = ttk.Entry(frame, name=key, width=42 if frame == panel else 15)
+        fields[key] = widget
+        inputs.append(widget)
+        widget.grid(row=row, column=col+1, sticky="ew", padx=7)
         if key in ("source", "output", "figure-overrides"):
-            ttk.Button(panel, text="Browse…", command=lambda k=key: browse(k)).grid(row=row, column=2)
-    def update_engine(*_):
-        engine = values["engine"].get()
-        for key in ("slots", "mtp"):
-            controls[key].configure(state="readonly" if engine == "ocria" else "disabled")
+            button = ttk.Button(frame, text="Browse…", command=lambda: browse(key))
+            button.grid(row=row, column=col+2, sticky="ew", columnspan=1 if frame == panel else 2)
+            inputs.append(button)
 
-    values["engine"].trace_add("write", update_engine)
-    update_engine()
-    status = tk.StringVar(window, "Auto can start OCRia for scans. Use digital to avoid inference.")
-    ttk.Label(panel, textvariable=status, wraplength=510).grid(row=10, columnspan=3, sticky="w", pady=10)
+    def open_path(path):
+        try:
+            os.startfile(path)
+        except (AttributeError, OSError) as exc:
+            messagebox.showerror("Cannot open file", f"{path}\n{exc}", parent=window)
+
+    themes = sorted(p.stem for p in (ROOT / "notebook_export/templates/notebook/themes").glob("*.yaml"))
+    field(panel, 1, "engine", "Engine", ("auto", "digital", "ocria", "render-only"))
+    ttk.Label(panel, textvariable=hint).grid(row=2, column=1, columnspan=2, sticky="w", padx=7)
+    field(panel, 3, "source", source_label)
+    field(panel, 4, "output", "New folder")
+    field(panel, 5, "pages", "Pages (blank for all)")
+    field(panel, 6, "theme", "Theme", ["textbook"] + [t for t in themes if t != "textbook"])
+    ttk.Button(panel, text="Sample", command=lambda: open_path(
+        ROOT / "examples/notebook-themes" / (fields["theme"].get() + ".png"))).grid(row=6, column=2, sticky="ew")
+
+    advanced = ttk.Frame(panel)
+    advanced.columnconfigure((1, 3), weight=1)
+    field(advanced, 0, "slots", "OCRia slots", ("auto", "1", "2"))
+    field(advanced, 0, "mtp", "MTP", ("4", "0", "1", "2", "3", "5", "6", "7", "8"), 2)
+    field(advanced, 1, "paper", "Paper", ("", "letter", "a4", "legal", "executive", "b5"))
+    field(advanced, 1, "columns", "Columns", ("", "1", "2"), 2)
+    field(advanced, 2, "font-size", "Size (pt)")
+    field(advanced, 2, "margin", "Margin (e.g. 1in)", col=2)
+    field(advanced, 3, "main-font", "Body font")
+    field(advanced, 3, "math-font", "Math font", col=2)
+    field(advanced, 4, "heading-family", "Headings", ("", "serif", "sans"))
+    field(advanced, 4, "figure-sizing", "Figure sizing", ("", "bounded", "proportional"), 2)
+    field(advanced, 5, "figure-overrides", "Crop/caption JSON")
+    ttk.Label(advanced, text="Blank layout fields use the selected theme.").grid(row=6, columnspan=4, sticky="w")
+
+    def engine_changed(_event=None):
+        engine = fields["engine"].get()
+        source_label.set("Bundle folder" if engine == "render-only" else "Source PDF")
+        hint.set({"auto": "Scans may start OCRia. Choose digital to avoid inference.",
+                  "digital": "Use embedded text and PDF figures.",
+                  "ocria": "Use local OCRia. Check model setup with Plan only.",
+                  "render-only": "Reuse a saved transcription without inference."}[engine])
+        for key in ("slots", "mtp"):
+            fields[key].configure(state="readonly" if engine == "ocria" else "disabled")
+
+    fields["engine"].bind("<<ComboboxSelected>>", engine_changed)
+    engine_changed()
+    bar = ttk.Frame(panel)
+    bar.grid(row=7, columnspan=3, sticky="ew", pady=6)
+    log = tk.Text(panel, height=6, width=60, state="disabled", wrap="word", font="TkFixedFont")
+    panel.rowconfigure(9, weight=1)
+
+    def resize():
+        window.update_idletasks()
+        width = max(window.winfo_width(), window.winfo_reqwidth())
+        height = window.winfo_reqheight()
+        window.minsize(window.winfo_reqwidth(), height)
+        window.geometry(f"{width}x{height}")
+
+    def toggle(widget, row, variable):
+        if variable.get():
+            widget.grid(row=row, columnspan=3, sticky="nsew")
+        else:
+            widget.grid_remove()
+        resize()
+
+    show_options = tk.BooleanVar(window)
+    show_log = tk.BooleanVar(window)
+    ttk.Checkbutton(bar, text="Advanced settings", variable=show_options,
+                    command=lambda: toggle(advanced, 8, show_options)).pack(side="left")
+    ttk.Checkbutton(bar, text="Show log", variable=show_log,
+                    command=lambda: toggle(log, 9, show_log)).pack(side="left", padx=12)
+    progress = ttk.Progressbar(panel, mode="indeterminate")
+    ttk.Label(panel, textvariable=status, width=1, wraplength=500).grid(
+        row=11, columnspan=3, sticky="ew", pady=6)
+    links = ttk.Frame(panel)
     actions = ttk.Frame(panel)
-    actions.grid(row=11, columnspan=3, sticky="e")
+    actions.grid(row=13, columnspan=3, sticky="e", pady=(6, 0))
+
+    def cancel():
+        if window.busy and cancel_button.instate(["!disabled"]):
+            cancel_button.state(["disabled"])
+            status.set("Stopping after the current operation…")
+            try:
+                (Path(control.name) / "cancel").touch()
+            except OSError as exc:
+                status.set(f"Cannot request cancellation: {exc}")
+                cancel_button.state(["!disabled"])
+
+    def finish(plan):
+        window.busy = False
+        control.cleanup()
+        progress.stop()
+        progress.grid_remove()
+        for widget in inputs:
+            widget.state(["!disabled"])
+        engine_changed()
+        cancel_button.state(["disabled"])
+        if process.returncode:
+            show_log.set(True)
+            toggle(log, 9, show_log)
+            status.set("Interrupted. Rerun to reuse saved pages." if process.returncode == 130
+                       else "Stopped. See the log for details.")
+        elif plan:
+            show_log.set(True)
+            toggle(log, 9, show_log)
+            status.set("Plan complete. No export was started.")
+        else:
+            status.set("Export complete. Compare the transcription with the source.")
+            try:
+                report = json.loads((destination / "review.json").read_text(encoding="utf-8"))
+                missing = [n for n, p in report["pages"].items() if p.get("incomplete")]
+                if missing:
+                    status.set("Incomplete source pages: " + ", ".join(missing) + ". Retry in a new folder.")
+            except (OSError, ValueError, KeyError, AttributeError):
+                status.set("Could not read review.json. Check the output folder.")
+            for label, name in (("PDF", "notebook.pdf"), ("Review", "review.json"), ("TeX", "notebook.tex"),
+                                ("Markdown", "notebook.md"), ("Assets", "assets"), ("Folder", "")):
+                path = destination / name
+                if path.exists():
+                    ttk.Button(links, text=label, command=lambda p=path: open_path(p)).pack(side="left", padx=1)
+            links.grid(row=12, columnspan=3, sticky="w")
+            fields["output"].delete(0, "end")
+            fields["output"].insert(0, fresh_folder(fields["source"].get()))
+        resize()
 
     def run(plan):
+        nonlocal process, destination, control
+        if window.busy:
+            return
         try:
-            args = notebook_args({k: v.get().strip() for k, v in values.items()})
+            settings = {k: w.get().strip() for k, w in fields.items()}
+            args = notebook_args(settings)
+            destination = Path(settings["output"]).absolute()
+            control = tempfile.TemporaryDirectory(prefix='notebook-control-')
             process = subprocess.Popen([sys.executable, "-X", "utf8", "-u", str(ROOT / "notebook_pdf.py"),
-                                        *args, *(["--plan"] if plan else [])],
-                                       creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
-                                       stdout=subprocess.PIPE if plan else None,
-                                       stderr=subprocess.STDOUT if plan else None,
+                                        "--gui-worker", str(Path(control.name) / "cancel"), *args, *(["--plan"] if plan else [])],
+                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                        encoding="utf-8", errors="replace")
         except (ValueError, OSError) as exc:
+            if control:
+                control.cleanup()
             messagebox.showerror("Notebook", str(exc), parent=window)
             return
-        status.set("See progress in the console. Press Ctrl+C there to interrupt and resume later.")
-        for button in actions.winfo_children():
-            button.configure(state="disabled")
-        results = []
+        window.busy = True
+        for widget in inputs:
+            widget.state(["disabled"])
+        cancel_button.state(["!disabled"])
+        for child in links.winfo_children():
+            child.destroy()
+        links.grid_remove()
+        log.configure(state="normal")
+        log.delete("1.0", "end")
+        log.configure(state="disabled")
+        status.set("Checking plan…" if plan else "Starting export…")
+        progress.grid(row=10, columnspan=3, sticky="ew")
+        progress.start()
+        resize()
+        events = queue.Queue()
 
-        def wait():
-            results.append(process.communicate()[0] or "")
-
-        threading.Thread(target=wait, daemon=True).start()
+        def read():
+            with process.stdout:
+                for line in process.stdout:
+                    events.put(line)
+            process.wait()
+            events.put(None)
 
         def poll():
-            if not results:
-                window.after(400, poll)
-                return
-            for button in actions.winfo_children():
-                button.configure(state="normal")
-            if process.returncode:
-                status.set("Stopped. See docs/notebooks.md for setup and recovery.")
-                messagebox.showerror("Notebook", results[0][-1500:] or "Export stopped. Run Plan only to check setup.", parent=window)
-            else:
-                status.set(results[0][-800:] if plan else "Export complete. Check review.json and compare with the PDF.")
+            for _ in range(100):
+                try:
+                    line = events.get_nowait()
+                except queue.Empty:
+                    break
+                if line is None:
+                    finish(plan)
+                    return
+                log.configure(state="normal")
+                log.insert("end", line)
+                log.see("end")
+                log.configure(state="disabled")
+                if line.strip() and cancel_button.instate(["!disabled"]):
+                    status.set(line.strip()[:140])
+            window.after(100, poll)
+
+        threading.Thread(target=read, daemon=True).start()
         poll()
 
-    ttk.Button(actions, text="Plan only", command=lambda: run(True)).pack(side="left", padx=8)
-    ttk.Button(actions, text="Export notebook", command=lambda: run(False)).pack(side="left")
+    for label, plan in (("Plan only", True), ("Export notebook", False)):
+        button = ttk.Button(actions, text=label, command=lambda p=plan: run(p))
+        inputs.append(button)
+        button.pack(side="left", padx=4)
+    cancel_button = ttk.Button(actions, text="Cancel", command=cancel, state="disabled")
+    cancel_button.pack(side="left")
+
+    def close():
+        if not window.busy:
+            window.destroy()
+        elif messagebox.askyesno("Notebook", "Stop the active operation?", parent=window):
+            cancel()
+
+    window.protocol("WM_DELETE_WINDOW", close)
+    window.bind("<Escape>", lambda _: close())
+    window.bind("<Control-Return>", lambda _: run(False))
+    fields["source"].focus_set()
+    resize()
+    return window
