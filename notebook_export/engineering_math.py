@@ -1,0 +1,491 @@
+"""Bounded algebra and engineering consistency checks on a subset of LaTeX.
+
+All input is tokenized. No Python, CAS or TeX evaluation of raw OCR.
+"""
+from dataclasses import dataclass
+from fractions import Fraction as F
+import math
+import re
+
+
+class Unsupported(ValueError):
+    pass
+
+
+# Sparse polynomials with rational coefficients. Keys are sorted variable tuples.
+ONE = {(): F(1)}
+
+
+def combine(a, b, multiply=False):
+    out = {}
+    if multiply:
+        if len(a)*len(b) > 1024:
+            raise Unsupported("expression expansion limit")
+        terms = ((tuple(sorted(x+y)), u*v) for x, u in a.items() for y, v in b.items())
+    else:
+        terms = (*a.items(), *b.items())
+    for k, v in terms:
+        if len(k) > 32 or len(out) > 128 or max(v.numerator.bit_length(), v.denominator.bit_length()) > 1024:
+            raise Unsupported("polynomial limit")
+        out[k] = out.get(k, 0) + v
+    return {k: v for k, v in out.items() if v}
+
+
+def mul(a, b):
+    return combine(a, b, True)
+
+
+def diff(p, var):
+    return {tuple(sorted(k[:k.index(var)]+k[k.index(var)+1:])): v*k.count(var)
+            for k, v in p.items() if var in k}
+
+
+@dataclass
+class Rational:
+    top: dict
+    bottom: dict
+
+    def __mul__(self, other):
+        return Rational(mul(self.top, other.top), mul(self.bottom, other.bottom))
+
+    def __add__(self, other):
+        return Rational(combine(mul(self.top, other.bottom), mul(other.top, self.bottom)),
+                        mul(self.bottom, other.bottom))
+
+    def minus(self, other):
+        return self + other * constant(-1)
+
+    def reciprocal(self):
+        if not self.top:
+            raise Unsupported("zero denominator")
+        return Rational(self.bottom, self.top)
+
+    def derivative(self, var):
+        a = Rational(diff(self.top, var), self.bottom)
+        b = Rational(mul(self.top, diff(self.bottom, var)), mul(self.bottom, self.bottom))
+        return a.minus(b)
+
+    def value(self, values):
+        def calc(poly):
+            return sum((c*math.prod(values[s] for s in k) for k, c in poly.items()), F(0))
+        return calc(self.top)/calc(self.bottom)
+
+
+def constant(n):
+    return Rational({(): F(n)} if n else {}, ONE)
+
+
+def proportional(a, b):
+    # Equalities multiplied by nonzero constants have the same numerator zeros.
+    if a.keys() != b.keys():
+        return False
+    if not a:
+        return True
+    first = next(iter(a))
+    return all(a[k]*b[first] == b[k]*a[first] for k in a)
+
+
+# SI exponents: mass, length, time, current, temperature, amount.
+ZERO = (0,)*6
+BASE = {
+    "1": ZERO, "kg": (1,0,0,0,0,0), "m": (0,1,0,0,0,0), "s": (0,0,1,0,0,0),
+    "A": (0,0,0,1,0,0), "K": (0,0,0,0,1,0), "mol": (0,0,0,0,0,1),
+    "N": (1,1,-2,0,0,0), "Pa": (1,-1,-2,0,0,0), "J": (1,2,-2,0,0,0),
+    "W": (1,2,-3,0,0,0), "Hz": (0,0,-1,0,0,0), "V": (1,2,-3,-1,0,0),
+    "rad": ZERO,
+}
+SCALES = {"km": ("m", 1000), "cm": ("m", F(1,100)), "mm": ("m", F(1,1000)),
+          "g": ("kg", F(1,1000)), "kN": ("N", 1000), "kPa": ("Pa", 1000),
+          "MPa": ("Pa", 1000000), "hr": ("s", 3600), "h": ("s", 3600),
+          "min": ("s", 60), "kW": ("W", 1000), "kJ": ("J", 1000)}
+
+
+def dimensions(a, b, factor=1):
+    if a is None or b is None:
+        return None
+    return tuple(x+factor*y for x, y in zip(a, b))
+
+
+def unit(text):
+    text = re.sub(r"\s*([*/^])\s*", r"\1", text.strip().replace("·", "*"))
+    text = re.sub(r"\s+", "*", text.replace("{", "").replace("}", ""))
+    d, scale, sign = ZERO, F(1), 1
+    if len(text) > 80:
+        raise Unsupported("unit too long")
+    for part in re.split(r"([*/])", text):
+        if part in ("*", "/"):
+            sign = -1 if part == "/" else 1
+            continue
+        m = re.fullmatch(r"([A-Za-z]+|1)(?:\^(-?\d))?", part)
+        if not m:
+            raise Unsupported("unsupported unit")
+        name, k = SCALES.get(m[1], (m[1], 1))
+        if name not in BASE:
+            raise Unsupported(f"unknown unit {name}")
+        power = sign*int(m[2] or 1)
+        scale *= F(k)**power
+        d = dimensions(d, BASE[name], power)
+    return d, scale
+
+
+SYMBOL = r"(?:\\[a-zA-Z]+|[a-zA-Z])(?:_(?:\{[a-zA-Z0-9]+\}|[a-zA-Z0-9]))?"
+GREEK = set("alpha beta gamma delta epsilon theta mu nu xi pi rho sigma tau phi psi omega Delta Gamma Pi Omega Phi Psi varphi eta kappa lambda zeta".split())
+TOKEN = re.compile(r"\d+(?:\.\d+)?|" + SYMBOL + r"|[^\s]")
+UNIT = re.compile(r"\\(?:text|mathrm)\{([a-zA-Z0-9 /.*^{}-]+?)\}(?!\})")
+QUANTITY = re.compile(r"([+-]?\d{1,12}(?:\.\d{1,12})?)\s*(.*)")
+
+
+def canon(s):
+    return s.replace("_{", "_").replace("}", "")
+
+
+def clean(s):
+    s = re.sub(r"\\(?:left|right|displaystyle|quad|qquad)\b|\\[,;! ]", "", s)
+    s = re.sub(r"\\(?:dfrac|tfrac)\b", r"\\frac", s)
+    s = re.sub(r"\\(?:times|cdot)\b", "*", s)
+    s = re.sub(r"\\(?:vec|hat|mathbf|overrightarrow)\s*\{("+SYMBOL+r")\}", r"\1", s)
+    s = re.sub(r"\\(?:vec|hat)\s*([A-Za-z])", r"\1", s)
+    return s.replace("−", "-").replace("×", "*").strip()
+
+
+def quantity(text):
+    m = QUANTITY.fullmatch(text.strip())
+    if not m:
+        return None
+    tail = m[2].strip()
+    if not tail:
+        return F(m[1]), None
+    wrapped = UNIT.fullmatch(tail)
+    try:
+        dim, scale = unit(wrapped[1] if wrapped else tail)
+        return F(m[1])*scale, dim
+    except Unsupported:
+        return None
+
+
+def variable(s):
+    return bool(re.fullmatch(SYMBOL, s) and (not s.startswith("\\") or s[1:].split("_")[0] in GREEK))
+
+
+class Parser:
+    def __init__(self, text, units, issues):
+        self.units, self.issues, self.symbols = units, issues, set()
+        self.special = {}
+
+        def convert(m):
+            dim, scale = unit(m[1])
+            token = chr(0xe000+len(self.special))
+            self.special[token] = constant(scale), dim
+            return token
+
+        if len(text) > 600 or re.search(r"[\ue000-\uf8ff]", text):
+            raise Unsupported("expression limit")
+        self.tokens = TOKEN.findall(UNIT.sub(convert, text))
+        if not self.tokens or len(self.tokens) > 120:
+            raise Unsupported("missing or long expression")
+        self.pos = 0
+
+    def peek(self):
+        return self.tokens[self.pos] if self.pos < len(self.tokens) else ""
+
+    def take(self):
+        tok = self.peek()
+        if not tok:
+            raise Unsupported("missing operand")
+        self.pos += 1
+        return tok
+
+    def atom(self, depth=0, power=True):
+        if depth > 14:
+            raise Unsupported("nesting limit")
+        tok = self.take()
+        if tok in ("(", "{", "["):
+            v, d = self.sum(depth+1)
+            if self.take() != {"(": ")", "{": "}", "[": "]"}[tok]:
+                raise Unsupported("mismatched grouping")
+        elif tok == r"\frac":
+            if self.peek().isdigit() and len(self.peek()) == 2:
+                a, b = self.take()
+                v, d = constant(int(a))*constant(int(b)).reciprocal(), ZERO
+            else:
+                a, da = self.atom(depth+1, False)
+                b, db = self.atom(depth+1, False)
+                v, d = a*b.reciprocal(), dimensions(da, db, -1)
+        elif tok in self.special:
+            v, d = self.special[tok]
+        elif tok[0].isdigit() and len(tok) <= 24:
+            v, d = constant(F(tok)), ZERO
+        elif variable(tok):
+            name = canon(tok)
+            self.symbols.add(name)
+            v = Rational({(name,): F(1)}, ONE)
+            d = ZERO if name == r"\pi" else self.units.get(name, self.units.get(name.split("_")[0]))
+        else:
+            raise Unsupported(f"unsupported token {tok[:24]}")
+        if power and self.peek() == "^":
+            self.take()
+            grouped = self.peek() == "{"
+            if grouped:
+                self.take()
+            negative = self.peek() == "-"
+            if negative:
+                self.take()
+            n = self.take()
+            if not n.isdigit() or len(n) != 1 or (grouped and self.take() != "}"):
+                raise Unsupported("unsupported exponent")
+            exponent = int(n)*(-1 if negative else 1)
+            factor = v.reciprocal() if negative else v
+            v = constant(1)
+            for _ in range(abs(exponent)):
+                v = v*factor
+            d = dimensions(ZERO, d, exponent)
+        return v, d
+
+    def product(self, depth):
+        sign = 1
+        if self.peek() in ("-", "+"):
+            sign = -1 if self.take() == "-" else 1
+        v, d = self.atom(depth)
+        v = v*constant(sign)
+        while self.peek() not in ("", "+", "-", ")", "}", "]"):
+            op = self.take() if self.peek() in ("*", "/") else "*"
+            other, dim = self.atom(depth)
+            v = v*(other.reciprocal() if op == "/" else other)
+            d = dimensions(d, dim, -1 if op == "/" else 1)
+        return v, d
+
+    def sum(self, depth):
+        v, d = self.product(depth)
+        while self.peek() in ("+", "-"):
+            op = self.take()
+            other, dim = self.product(depth)
+            if d is not None and dim is not None and d != dim and v.top and other.top:
+                self.issues.append("Added or subtracted terms have incompatible dimensions.")
+            if not v.top:
+                d = dim
+            elif other.top and dim is None:
+                d = None
+            v = v+other if op == "+" else v.minus(other)
+        return v, d
+
+    def parse(self):
+        v, d = self.sum(0)
+        if self.peek():
+            raise Unsupported("unexpected trailing tokens")
+        return v, d
+
+
+def integral(lhs, rhs, units, issues):
+    match = re.fullmatch(r"\\int\s*(.*?)\s*d\s*([a-zA-Z])", lhs)
+    if not match:
+        raise Unsupported("unsupported integral")
+    integrand, _ = Parser(match[1], units, issues).parse()
+    result, _ = Parser(rhs, units, issues).parse()
+    if result.derivative(match[2]).minus(integrand).top:
+        issues.append("Differentiating the proposed antiderivative does not recover the integrand.")
+
+
+def notation(texts):
+    forms = {}
+    for i, text in enumerate(texts, 1):
+        s = clean(text)
+        for token in TOKEN.findall(s):
+            if variable(token):
+                name = canon(token)
+                forms.setdefault(name, set()).add(i)
+    alerts = {}
+    for name, ids in forms.items():
+        if "_" not in name:
+            continue
+        base, sub = name.split("_", 1)
+        variants = {base} if sub in ("0", "o", "O") else set()
+        if sub in ("l", "I", "1", "0", "o", "O"):
+            variants.update(base+"_"+c for c in ("1lI" if sub in "1lI" else "0oO"))
+        for other in variants & forms.keys() - {name}:
+            if name > other and "_" in other:
+                continue
+            for a in ids:
+                for b in (a-1, a+1):
+                    if b in forms[other] and b not in ids and a not in forms[other]:
+                        alerts.setdefault(max(a,b), []).append(f"Check symbol continuity: {name} and {other}.")
+    for i, (a, b) in enumerate(zip(texts, texts[1:]), 2):
+        for x, y in ((a, b), (b, a)):
+            for mark, sym in re.findall(r"\\(vec|hat|mathbf|overrightarrow)\s*\{?([A-Za-z])", x):
+                if re.search(r"(?<![\\A-Za-z])"+sym+r"(?![a-zA-Z])", y) and not re.search(
+                        r"\\(?:vec|hat|mathbf|overrightarrow)\s*\{?"+sym, y):
+                    alerts.setdefault(i, []).append(f"Check {sym}: vector or unit-vector notation changes.")
+    return alerts
+
+
+def declarations(text, overrides):
+    """Use explicit definitions, never assume a letter has a unique physical meaning."""
+    quantities = {"velocity potential": "m^2/s", "pressure": "Pa", "velocity": "m/s",
+                  "speed": "m/s", "density": "kg/m^3", "acceleration": "m/s^2",
+                  "force": "N", "length": "m", "mass": "kg", "time": "s", "area": "m^2",
+                  "mass flow rate": "kg/s", "volume": "m^3", "energy": "J", "power": "W"}
+    pattern = (r"(?<![a-zA-Z_])\$?(" + SYMBOL + r")\$?\s+(?:is|denotes|represents)\s+"
+               r"(?:(?:the|a|an)\s+)?(" + "|".join(quantities) + r")\b")
+    inferred = {}
+    for key, quantity_name in re.findall(pattern, text):
+        inferred[key] = quantities[quantity_name]
+    return {**inferred, **(overrides or {})}
+
+
+def load_units(path):
+    import json
+    from pathlib import Path
+    data = json.loads(Path(path).read_text("utf8")) if path else {}
+    if not isinstance(data, dict):
+        raise ValueError("Supply a JSON object of symbol to unit mappings.")
+    analyze([], data)
+    return data
+
+
+def analyze(texts, declarations=None):
+    """Analyze independent equations and explicit continuations in one page."""
+    units, values, definitions = {}, {}, {}
+    for key, value in (declarations or {}).items():
+        if not variable(key) or not isinstance(value, str):
+            raise ValueError("Use single symbols and unit strings in the units file.")
+        units[canon(key)] = unit(value)[0]
+    alerts = notation(texts)
+    result = []
+    prior = None
+    for i, expr in enumerate(texts, 1):
+        issues = alerts.get(i, [])
+        row = {"equation": i, "expression": expr, "checks": [], "issues": issues}
+        result.append(row)
+        try:
+            text = clean(expr)
+            if re.search(r"\\q?quad\b", expr) and all("=" in part for part in re.split(r"\\q?quad\b", expr)):
+                raise Unsupported("separate equations in one display")
+            if text.startswith(r"\boxed{") and text.endswith("}"):
+                text = text[7:-1].strip()
+            if text.startswith("=") and prior:
+                right, _ = Parser(text[1:], units, issues).parse()
+                row["checks"].append("continuation")
+                if prior["right"].minus(right).top:
+                    issues.append("Continuation differs from the preceding expression. Check powers or substitutions.")
+                prior["right"] = right
+                row["status"] = "review" if issues else "analyzed"
+                continue
+            if m := re.fullmatch(r"\\frac\{d([a-zA-Z])\}\{d([a-zA-Z])\}\s*=\s*(.+)", text):
+                right = Parser(m[3].split("=")[-1], units, issues).parse()[0]
+                prior = dict(right=right, derivative=(m[1], m[2]))
+                row["checks"].append("derivative recorded")
+                row["status"] = "review" if issues else "unresolved"
+                continue
+            if m := re.fullmatch(r"([A-Za-z])\(([A-Za-z])\)\s*=\s*([^=]+)", text):
+                if prior and prior.get("derivative") == (m[1], m[2]):
+                    right = Parser(m[3], units, issues).parse()[0]
+                    row["checks"].append("derivative to integral")
+                    if right.derivative(m[2]).minus(prior["right"]).top:
+                        issues.append("Differentiation does not recover the previous derivative. Check powers and signs.")
+                    prior = None
+                    row["status"] = "review" if issues else "analyzed"
+                    continue
+            if re.search(r"\\frac\{d[A-Za-z]\}\{d[A-Za-z]\}|[A-Za-z]\([a-zA-Z]\)", text):
+                raise Unsupported("differential or function notation")
+            if r"\Rightarrow" in text and len(set(re.findall(SYMBOL, text))) > 20:
+                raise Unsupported("long derivation")
+            if len(text) > 1200:
+                raise Unsupported("expression limit")
+            previous = None
+            for step in re.split(r"\\(?:Rightarrow|Longrightarrow|implies)\b|⇒", text):
+                parts = [t.strip() for t in step.split("=")]
+                if len(parts) < 2 or not all(parts):
+                    raise Unsupported("requires a complete equality")
+                if len(parts) == 2 and parts[1].startswith(r"\int"):
+                    if not re.fullmatch(r"\\int\s*[^_^].*d\s*[A-Za-z]", parts[1]):
+                        raise Unsupported("unsupported integral or bounds")
+                    if name_match := re.fullmatch(SYMBOL, parts[0]):
+                        prior = None
+                        definitions[canon(name_match[0])] = parts[1]
+                        row["checks"].append("integral recorded")
+                        continue
+                if parts[0].startswith(r"\int"):
+                    prior = None
+                    integral(parts[0], parts[1], units, issues)
+                    row["checks"].append("antiderivative")
+                    continue
+                name = canon(parts[0]) if variable(parts[0]) else None
+                q = quantity(parts[1]) if name and len(parts) == 2 else None
+                if q and q[1] is not None:
+                    if name in units and units[name] != q[1]:
+                        issues.append(f"{name} changes dimension.")
+                    units[name] = q[1]
+                    row["checks"].append("unit assignment")
+                expressions, symbols = [], set()
+                for pos, part in enumerate(parts):
+                    if pos == 1 and q and q[1] is not None:
+                        expressions.append((constant(q[0]), q[1]))
+                    else:
+                        parser = Parser(part, units, issues)
+                        expressions.append(parser.parse())
+                        symbols.update(parser.symbols)
+                for j, ((left, ld), (right, rd)) in enumerate(zip(expressions, expressions[1:])):
+                    if ld is not None and rd is not None and left.top and right.top:
+                        row["checks"].append("dimensions")
+                        if ld != rd and not (q and q[1] is None):
+                            issues.append("The two sides have incompatible dimensions.")
+                    residual = left.minus(right)
+                    if j == 0 and previous is not None:
+                        row["checks"].append("rearrangement")
+                        if not proportional(previous, residual.top):
+                            issues.append("Rearrangement changes the equation numerator. Check signs and factors.")
+                    if j == 0:
+                        previous = residual.top
+                    if not residual.top:
+                        row["checks"].append("algebraic identity")
+                    if j and residual.top:
+                        try:
+                            residual.value(values)
+                        except KeyError:
+                            row["checks"].append("algebraic identity")
+                            if residual.top:
+                                issues.append("Chained expressions are not identically equal. Check substitutions.")
+                    if name and j == 0 and isinstance(definitions.get(name), str):
+                        integral(definitions.pop(name), parts[1], units, issues)
+                        row["checks"].append("antiderivative")
+                    if name and j == 0 and name in definitions and q:
+                        try:
+                            expected = definitions[name].value(values)
+                            row["checks"].append("substitution")
+                            if not math.isclose(expected, q[0], rel_tol=1e-6, abs_tol=1e-10):
+                                issues.append(f"Substitution for {name} gives {float(expected):.8g} in base units.")
+                        except KeyError:
+                            pass
+                    if residual.top and not (name and q and j == 0):
+                        try:
+                            error = residual.value(values)
+                            row["checks"].append("numerical equality")
+                            if error and not math.isclose(left.value(values), right.value(values), rel_tol=1e-6, abs_tol=1e-10):
+                                issues.append("Numerical substitution disagrees with the equality.")
+                        except KeyError:
+                            pass
+                if (previous is not None and len(parts) == 2 and prior and len(symbols) >= 2
+                        and prior.get("symbols") == symbols and name and prior.get("name") != name
+                        and prior.get("name") is not None and not q):
+                    row["checks"].append("adjacent rearrangement")
+                    if not proportional(prior["numerator"], previous):
+                        issues.append("Adjacent equations use the same symbols but are not simple rearrangements.")
+                prior = dict(right=expressions[-1][0], symbols=symbols, name=name, numerator=previous)
+                if name and q:
+                    values[name] = q[0]
+                elif name and len(parts) == 2:
+                    definitions[name] = expressions[-1][0]
+                    values.pop(name, None)
+                    if expressions[-1][1] is not None:
+                        units.setdefault(name, expressions[-1][1])
+                if not row["checks"]:
+                    row["checks"].append("parsed only")
+            row["checks"] = list(dict.fromkeys(row["checks"]))
+            if len(row["checks"]) > 1 and "parsed only" in row["checks"]:
+                row["checks"].remove("parsed only")
+            row["status"] = "review" if issues else ("unresolved" if row["checks"] == ["parsed only"] else "analyzed")
+        except (Unsupported, ArithmeticError, ValueError, RecursionError) as exc:
+            prior = None
+            row["status"] = "unsupported"
+            row["reason"] = str(exc)
+        row["issues"] = list(dict.fromkeys(issues))
+    return result

@@ -801,6 +801,7 @@ def build_sources(
     accuracy='fast',
     decisions=None,
     placement_source=None,
+    units=None,
     vision_fallback=None,
 ):
     """Generate notebook.md and full LaTeX source without unconditional per-page breaks."""
@@ -916,7 +917,8 @@ def build_sources(
             if figure_report is not None and assets:
                 figure_report[str(n)] = assets
             readings = entry.get("region_readings", [])
-            audit = checks.inspect(raw, assets, candidates, readings, entry.get("digital", False))
+            audit = checks.inspect(raw, assets, candidates, readings, entry.get("digital", False),
+                                   advanced=accuracy != "fast", units=units)
             audit["expanded_crops"] = expanded
             entry["inspection"] = audit
             if action in ("accept", "edit"):
@@ -1268,6 +1270,7 @@ def _stage_compile_and_publish(
     review_extra: dict[str, Any],
     source_check: Optional[tuple[Path, str]] = None,
     accuracy="fast",
+    units=None,
     decisions=None,
 ) -> int:
     """Stage sources, compile LaTeX, render optional previews, and publish atomically."""
@@ -1306,6 +1309,7 @@ def _stage_compile_and_publish(
             accuracy=accuracy,
             decisions=decisions,
             placement_source=placement_source,
+            units=units,
             figure_report=fig_report,
             figure_overrides=edits,
             vision_fallback=vision_fallback,
@@ -1408,6 +1412,7 @@ def build(
     ocria_mtp=4,
     accuracy="fast",
     review_decisions=None,
+    units_file=None,
     plan=False,
 ):
     config.check_cancelled()
@@ -1420,6 +1425,10 @@ def build(
     themes_api = _get_themes_api()
     resolved_theme = themes_api.load_theme(theme_config or theme or "textbook", overrides=theme_overrides)
 
+    from .engineering_math import load_units
+    units = load_units(units_file)
+    if units and accuracy == "fast":
+        raise ValueError("Choose thorough or fidelity-first for engineering units.")
     if accuracy not in checks.MODES:
         raise ValueError("Unknown notebook accuracy mode.")
     if review_decisions and not (from_cache or from_trial or render_only):
@@ -1470,6 +1479,7 @@ def build(
                 destination=destination,
                 title=cached.title,
                 accuracy=accuracy,
+                units=units,
                 decisions=decisions,
                 source_check=(cached.source_pdf, cached.sha256) if doc else None,
                 pages=cached.pages,
@@ -1590,6 +1600,7 @@ def build(
                 destination=destination,
                 title=source.stem,
                 accuracy=accuracy,
+                units=units,
                 pages=pages,
                 outline=outline,
                 doc=doc,
@@ -1629,6 +1640,7 @@ def main():
     parser.add_argument("--engine", choices=("auto", "ocria", "digital"), default="auto")
     parser.add_argument("--accuracy", choices=checks.MODES, default="fast",
                         help="Thorough adds comparisons. Fidelity-first shows originals until reviewed.")
+    parser.add_argument("--units-file", type=Path, help="JSON mapping LaTeX symbols to SI units")
     parser.add_argument("--review-decisions", type=Path, help="Apply source-bound page decisions offline")
     parser.add_argument("--plan", action="store_true", help="Check files and page selection without inference")
     parser.add_argument("--from-trial", type=Path, help="Rebuild selected OCRia trial pages offline")
@@ -1730,6 +1742,7 @@ def main():
             plan=args.plan,
             accuracy=args.accuracy,
             review_decisions=args.review_decisions,
+            units_file=args.units_file,
         )
     except KeyboardInterrupt:
         parser.exit(130, "Interrupted. Rerun to resume from cached pages.\n")

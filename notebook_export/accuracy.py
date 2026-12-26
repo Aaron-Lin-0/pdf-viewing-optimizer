@@ -156,8 +156,13 @@ def shallow_crop(box):
     return b-y < .24*(r-x)
 
 
-def inspect(raw, assets, candidates, readings, digital=False):
+def inspect(raw, assets, candidates, readings, digital=False, *, advanced=False, units=None):
+    from . import engineering_math
     issues = math_checks(raw)
+    assumptions = engineering_math.declarations(raw, units) if advanced else {}
+    rows = engineering_math.analyze(equations(raw), assumptions) if advanced else []
+    for row in rows:
+        issues.extend(f"Equation {row['equation']}: {issue}" for issue in row["issues"])
     repeated = repeated_span(raw)
     if repeated:
         issues.append(f"Repeated passage starting at blocks {repeated[0]} and {repeated[1]}.")
@@ -178,7 +183,7 @@ def inspect(raw, assets, candidates, readings, digital=False):
     comparison = compare_readings(raw, readings) if readings else None
     if comparison and (comparison["full_only"] or comparison["region_only"]):
         issues.append("Regional and full-page equations differ. Check signs, scripts and omitted lines.")
-    return {"issues": issues, "graphic_regions": regions, "equation_comparison": comparison,
+    return {"math_review": rows, "unit_assumptions": assumptions, "issues": issues, "graphic_regions": regions, "equation_comparison": comparison,
             "numeric_table": table, "repeated_blocks": repeated}
 
 

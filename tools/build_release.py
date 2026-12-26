@@ -16,7 +16,7 @@ PROGRAM=['tools/build_boox_renderer.py','vendor/boox-renderer/README.md','vendor
          'tools/experiment_manifest.py','tools/pdf_characterize.py','tools/revision_pages.py','tools/normalize_boox.py',
          'tools/bitmap_objects.py']
 NOTEBOOK_THEMES = "classic-monograph compact compact-reference latex-default modern-engineering textbook times-academic none".split()
-NOTEBOOK_MODULES = "__init__ accuracy review_gui config localvault_console localvault_converter localvault_figures localvault_latex localvault_notebook localvault_notebook_review localvault_notebook_score localvault_notebook_themes localvault_notebook_vision localvault_ocria_benchmark localvault_ocria_render localvault_utils".split()
+NOTEBOOK_MODULES = "__init__ accuracy engineering_math review_gui config localvault_console localvault_converter localvault_figures localvault_latex localvault_notebook localvault_notebook_review localvault_notebook_score localvault_notebook_themes localvault_notebook_vision localvault_ocria_benchmark localvault_ocria_render localvault_utils".split()
 PROGRAM += ["notebook_pdf.py", "notebook_gui.py", "requirements-notebook.txt",
             "notebook_export/templates/notebook/book.tex.j2", "notebook_export/templates/notebook/native.tex.j2"]
 PROGRAM += [f"notebook_export/{name}.py" for name in NOTEBOOK_MODULES]
