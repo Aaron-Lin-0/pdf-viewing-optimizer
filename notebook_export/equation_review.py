@@ -1,5 +1,6 @@
 """Build a private, source-linked set of math previews and structural comparisons."""
 from contextlib import closing
+from difflib import SequenceMatcher
 import re
 import subprocess
 import tempfile
@@ -57,6 +58,43 @@ def render_batch(directory, items):
     return True
 
 
+def align_readings(rows, readings):
+    """Use unique, mutually closest expressions as leads, never as corrections."""
+    if not rows:
+        return
+    originals = [normalize(row["expression"]) for row in rows]
+    known = set(originals)
+    for reading in readings:
+        alternatives = equations(reading["markdown"])
+        tokens = [normalize(e) for e in alternatives]
+        for idx, other in enumerate(tokens):
+            if other in known or len(other) < 4 or len(other) > 160:
+                continue
+            # Compare only similar lengths, never quadratic on an entire document.
+            scores = [(SequenceMatcher(None, orig, other, autojunk=False).ratio(), i)
+                      for i, orig in enumerate(originals)
+                      if 4 <= len(orig) <= 160 and .65 <= len(orig)/len(other) <= 1.5]
+            scores.sort(reverse=True)
+            if not scores or scores[0][0] < .75 or (len(scores)>1 and scores[0][0]-scores[1][0] < .08):
+                continue
+            ratio, i = scores[0]
+            if any(j != idx and len(t) <= 160 and SequenceMatcher(
+                    None, originals[i], t, autojunk=False).ratio() >= ratio for j, t in enumerate(tokens)):
+                continue
+            a = signature(rows[i]["expression"])
+            b = signature(alternatives[idx])
+            changed = [key for key in a if a[key] != b[key]]
+            delta = []
+            for tag, l, r, u, v in SequenceMatcher(None,originals[i],other,autojunk=False).get_opcodes():
+                if tag != "equal":
+                    delta.append({"draft":list(originals[i][l:r]), "other":list(other[u:v])})
+            rows[i].setdefault("alternatives", []).append(dict(
+                bbox=reading["bbox"], expression=alternatives[idx], structural_changes=changed, token_changes=delta))
+            hint = "Check alternate reading: "+(", ".join(changed) if changed else "different symbols or signs")+"."
+            if hint not in rows[i]["issues"]:
+                rows[i]["issues"].append(hint)
+
+
 def previews(folder, pages, doc):
     evidence = folder/"evidence"
     evidence.mkdir(exist_ok=True)
@@ -64,7 +102,11 @@ def previews(folder, pages, doc):
     for n, page in pages.items():
         inspection = page.get("inspection", {})
         rows = inspection.get("math_review", [])
+        align_readings(rows, page.get("region_readings", []) + page.get("detail_readings", []))
         for row in rows:
+            if row.get("alternatives"):
+                row["status"] = "review"
+                inspection["issues"].append(f"Equation {row['equation']}: compare alternate crop reading.")
             row["page"] = n
             row["notation"] = signature(row["expression"])
             if safe_formula(row["expression"]):
@@ -100,5 +142,6 @@ def previews(folder, pages, doc):
                 hints.append(part.replace("_", " "))
         if hints:
             msg = "Possible visual difference in "+", ".join(hints)+". Check crop boundaries."
+            row["status"] = "review"
             row["issues"].append(msg)
             pages[row["page"]]["inspection"]["issues"].append(f"Equation {row['equation']}: {msg}")

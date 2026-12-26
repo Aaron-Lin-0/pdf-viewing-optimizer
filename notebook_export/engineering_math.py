@@ -321,7 +321,7 @@ def notation(texts):
                         alerts.setdefault(max(a,b), []).append(f"Check symbol continuity: {name} and {other}.")
     for i, (a, b) in enumerate(zip(texts, texts[1:]), 2):
         for x, y in ((a, b), (b, a)):
-            for mark, sym in re.findall(r"\\(vec|hat|mathbf|overrightarrow)\s*\{?([A-Za-z])", x):
+            for _mark, sym in re.findall(r"\\(vec|hat|mathbf|overrightarrow)\s*\{?([A-Za-z])", x):
                 if re.search(r"(?<![\\A-Za-z])"+sym+r"(?![a-zA-Z])", y) and not re.search(
                         r"\\(?:vec|hat|mathbf|overrightarrow)\s*\{?"+sym, y):
                     alerts.setdefault(i, []).append(f"Check {sym}: vector or unit-vector notation changes.")
@@ -379,7 +379,7 @@ def analyze(texts, declarations=None):
     """Analyze independent equations and explicit continuations in one page."""
     units, values, definitions = {}, {}, {}
     for key, value in (declarations or {}).items():
-        if not variable(key) or not isinstance(value, str):
+        if not isinstance(key, str) or not variable(key) or not isinstance(value, str):
             raise ValueError("Use single symbols and unit strings in the units file.")
         units[canon(key)] = unit(value)[0]
     alerts = notation(texts)
@@ -548,7 +548,8 @@ def analyze(texts, declarations=None):
             row["checks"] = list(dict.fromkeys(row["checks"]))
             if len(row["checks"]) > 1 and "parsed only" in row["checks"]:
                 row["checks"].remove("parsed only")
-            row["status"] = "review" if issues else ("unresolved" if row["checks"] == ["parsed only"] else "analyzed")
+            row["status"] = "review" if issues else ("unresolved" if row["checks"] in (
+                ["parsed only"], ["integral recorded"]) else "analyzed")
         except (Unsupported, ArithmeticError, ValueError, RecursionError) as exc:
             prior = None
             row["status"] = "unsupported"

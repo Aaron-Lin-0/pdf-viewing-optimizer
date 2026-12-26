@@ -129,6 +129,11 @@ class EquationPanel:
                 self.image.configure(image=self.image.photo)
             if row.get("preview_error"):
                 lines.append(row["preview_error"])
+            for other in row.get("alternatives", []):
+                lines.extend([f"Possible counterpart in {other['bbox']}", other["expression"]])
+                for change in other["token_changes"]:
+                    lines.append(f"Draft {''.join(change['draft']) or '(empty)'} / "
+                                 f"other {''.join(change['other']) or '(empty)'}")
             lines.append("Notation: "+json.dumps(row["notation"]))
             self.details.insert("end", "\n".join(lines))
         else:
