@@ -908,7 +908,9 @@ def build_sources(
                                  for f in resolved_figs}
             if accuracy != "fast":
                 for marker, figure in zip(markers, resolved_figs):
-                    if not marker.is_mermaid and figure.asset_type == "full_page_fallback":
+                    possible_heading = (figure.source == "deterministic" and figure.bbox
+                                        and checks.shallow_crop(figure.bbox))
+                    if not marker.is_mermaid and (figure.asset_type == "full_page_fallback" or possible_heading):
                         figure.link_only = True
             assets = [dict(f.to_dict(), width_fraction=figure_widths.get(f.figure_id)) for f in resolved_figs]
             if figure_report is not None and assets:

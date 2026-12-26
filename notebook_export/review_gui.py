@@ -132,7 +132,7 @@ def show_review(parent, folder, on_save):
                 if not item.get("bbox") or item.get("covered_by_crop"):
                     continue
                 x, y, r, b = item["bbox"]
-                crop = "asset_type" in item and item["asset_type"] != "full_page_fallback"
+                crop = "asset_type" in item and not item.get("link_only") and not item.get("uncertain")
                 canvas.create_rectangle(x*w/1000, y*h/1000, r*w/1000, b*h/1000,
                                         outline="#115cbd" if crop else "#b23215",
                                         dash=() if crop else (5, 3), width=2)

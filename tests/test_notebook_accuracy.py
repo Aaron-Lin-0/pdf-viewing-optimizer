@@ -201,3 +201,16 @@ class AccuracyTests(unittest.TestCase):
         self.assertEqual(paths, [str(path)])
         self.assertEqual(json.loads(path.read_text())["pages"]["1"]["markdown"], "Raw $x_1$ edit")
         self.assertEqual(json.loads((self.root/"review.json").read_text()), report)
+
+    @unittest.skipUnless(shutil.which("pandoc"), "Pandoc required")
+    def test_shallow_automatic_crop_links_to_context_in_advanced_mode(self):
+        from notebook_export.localvault_figures import ResolvedFigure
+        fig = ResolvedFigure("p1-f1", 1, "drawing", "drawing", (10, 10, 400, 50),
+                             "assets/wrong.png", "png_crop", .9, False)
+        pages = {1: dict(page=1, warnings=[], raw_markdown="![drawing: schematic]")}
+        with pdfium.PdfDocument(self.source) as doc, patch(
+                "notebook_export.localvault_figures.resolve_page_figures", return_value=([fig], [])):
+            tex = nb.build_sources(self.root, "Notes", pages, {}, doc, accuracy="thorough")
+        self.assertIn("Check diagram on original page 1", tex)
+        self.assertNotIn("assets/wrong.png", tex)
+        self.assertIn("assets/source-p1.png", (self.root/"notebook.md").read_text("utf8"))

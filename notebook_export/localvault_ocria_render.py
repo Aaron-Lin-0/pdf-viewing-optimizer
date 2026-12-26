@@ -181,7 +181,7 @@ def render_page_markdown(cleaned_md, *, figure_markers=None, resolved_figures=No
         if marker.is_mermaid:
             out.append(marker.raw_text.rstrip() + f"\n\n![{alt}]({asset_rel})")
         elif fig.link_only:
-            out.append(f"[Check diagram on original page {fig.page}]({asset_rel})")
+            out.append(f"[Check diagram on original page {fig.page}](assets/source-p{fig.page}.png)")
         elif fig.uncertain:
             fb_rel = (fig.fallback_rel or fig.asset_rel).replace("\\", "/")
             out.append(f"![{alt}]({asset_rel})\n\n*Uncertain diagram boundary — see [source page {fig.page}]({fb_rel}).*")
@@ -256,7 +256,7 @@ def _figure_pair(text, markers, figures, widths, cursor):
     left, right = markers
     if (left.is_mermaid or right.is_mermaid or a.kind != b.kind or a.page != b.page
             or a.asset_rel == b.asset_rel or a.kind not in ("drawing", "image")
-            or any(f.uncertain or not f.bbox or f.asset_type == "full_page_fallback"
+            or any(f.link_only or f.uncertain or not f.bbox or f.asset_type == "full_page_fallback"
                    or not 0 < (widths.get(f.figure_id) or 0) <= .47 for f in figures)):
         return None
     x, y, r, bottom = a.bbox

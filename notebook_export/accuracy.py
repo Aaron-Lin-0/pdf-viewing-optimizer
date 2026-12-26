@@ -116,7 +116,7 @@ def compare_reference(draft, reviewed):
 def coverage(candidates, assets):
     """Compare graphic candidates with actual inline crops, never infer text coverage."""
     boxes = [f["bbox"] for f in assets if f.get("bbox") and not f.get("uncertain")
-             and f["asset_type"] != "full_page_fallback"]
+             and not f.get("link_only") and f["asset_type"] != "full_page_fallback"]
     regions = []
     for item in candidates:
         x, y, r, b = item["bbox"]
@@ -151,6 +151,11 @@ def image_candidates(source, number, snapshot):
     return candidates
 
 
+def shallow_crop(box):
+    x, y, r, b = box
+    return b-y < .24*(r-x)
+
+
 def inspect(raw, assets, candidates, readings, digital=False):
     issues = math_checks(raw)
     repeated = repeated_span(raw)
@@ -168,8 +173,7 @@ def inspect(raw, assets, candidates, readings, digital=False):
         if f.get("uncertain") or f["asset_type"] == "full_page_fallback":
             issues.append(f"Unresolved figure {f['figure_id']}.")
         elif box and f.get("kind") in ("image", "drawing"):
-            x, y, r, b = box
-            if (b-y) < .24*(r-x) or re.search(r"\b(?:two|both|pair of)\b", f["caption"], re.I):
+            if shallow_crop(box) or re.search(r"\b(?:two|both|pair of)\b", f["caption"], re.I):
                 issues.append(f"Check the extent and caption of {f['figure_id']}.")
     comparison = compare_readings(raw, readings) if readings else None
     if comparison and (comparison["full_only"] or comparison["region_only"]):
@@ -202,7 +206,9 @@ def expand_embedded_crops(figures, regions, snapshot):
                 continue
             l, t, u, v = region["bbox"]
             overlap = max(0, min(r, u)-max(x, l))*max(0, min(b, v)-max(y, t))
-            if overlap >= .85*area and (u-l)*(v-t) > 1.25*area:
+            # A crop can include generous padding on one axis and still
+            # cut off a substantial part of the source along the other.
+            if overlap >= .85*area and (u-l > 1.25*(r-x) or v-t > 1.25*(b-y)):
                 matches.append((min(x, l), min(y, t), max(r, u), max(b, v)))
         if len(matches) != 1:
             continue
