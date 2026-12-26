@@ -905,6 +905,8 @@ def build_sources(
                         entry["warnings"].append(fw)
             candidates = checks.image_candidates(placement_source, n, snapshot) if snapshot and accuracy != "fast" else []
             expanded = checks.expand_embedded_crops(resolved_figs, candidates, snapshot) if candidates else []
+            joined = checks.preserve_intervening_ink(resolved_figs, markers, cleaned_md, snapshot) if (
+                accuracy != "fast" and snapshot and len(markers) == len(resolved_figs)) else []
             width_for = getattr(resolved_theme, "figure_width_fraction", None)
             if width_for:
                 figure_widths = {f.figure_id: width_for(f.figure_id, f.bbox, uncertain=f.uncertain or f.asset_type == "full_page_fallback")
@@ -945,7 +947,10 @@ def build_sources(
                 audit["issues"].append("Regional reading contains prose missing or changed in the draft.")
             audit["verifier_notes"] = checks.verifier_notes(raw, entry)
             audit["issues"][:0] = audit["verifier_notes"]
-            audit["expanded_crops"] = expanded
+            for item in joined:
+                audit["issues"].append(f"Check writing between diagrams near {item['figure_id']}. "
+                                       "Source ink retained, transcription unconfirmed.")
+            audit["expanded_crops"] = expanded + joined
             entry["inspection"] = audit
             if action in ("accept", "edit"):
                 audit["reviewed_equations"] = checks.compare_reference(original, raw)

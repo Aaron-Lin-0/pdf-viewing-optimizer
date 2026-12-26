@@ -214,3 +214,47 @@ class AccuracyTests(unittest.TestCase):
         self.assertIn("Check diagram on original page 1", tex)
         self.assertNotIn("assets/wrong.png", tex)
         self.assertIn("assets/source-p1.png", (self.root/"notebook.md").read_text("utf8"))
+
+    def test_strip_crop_includes_both_sides_of_embedded_slide(self):
+        from notebook_export.localvault_figures import ResolvedFigure
+        from dataclasses import replace
+        self._png()
+        for i, box in enumerate(((460, 80, 700, 400), (80, 460, 400, 700)), 1):
+            fig = ResolvedFigure(f"p{i}-f1", i, "slide", "drawing", box,
+                                 "assets/old.png", "png_crop", .9, False)
+            anchor = [80, 120, 680, 360] if i == 1 else [120, 80, 360, 680]
+            candidates = [{"kind":"embedded image", "bbox":anchor}]
+            path = self.root/"sample.png"
+            self.assertFalse(accuracy.expand_embedded_crops([replace(fig, source="manual")], candidates, path))
+            self.assertFalse(accuracy.expand_embedded_crops([replace(fig, bbox=(660,80,900,400))], candidates, path))
+            result = accuracy.expand_embedded_crops([fig], candidates, path)
+            self.assertEqual(result[0]["context_box"], [80,80,700,400] if i==1 else [80,80,400,700])
+
+    def test_side_by_side_ink_transfer_never_crosses_prose_or_manual_box(self):
+        from notebook_export.localvault_figures import ResolvedFigure, extract_figure_markers
+        from dataclasses import replace
+        path = self.root/"page.png"
+        with Image.new("RGB", (600,600), "white") as img:
+            img.save(path)
+            left = ResolvedFigure("p2-f1",2,"left","drawing",(30,100,350,500),
+                                  "assets/a.png","png_crop",.9,False)
+            right = replace(left, figure_id="p2-f2", bbox=(600,100,940,500), asset_rel="assets/b.png")
+            def try_join(a, gap):
+                md = "![drawing: left]"+gap+"![drawing: right]"
+                figures = [a,right]
+                hints = accuracy.preserve_intervening_ink(figures,extract_figure_markers(md,2),md,path)
+                return hints,figures
+            self.assertFalse(try_join(left," ")[0])
+            draw = ImageDraw.Draw(img)
+            draw.line((245,120,307,202),fill="black",width=4)
+            img.save(path)
+        self.assertFalse(try_join(left," source text ")[0])
+        self.assertFalse(try_join(replace(left,source="manual")," ")[0])
+        self.assertFalse(try_join(replace(left, bbox=(50,100,599.5,500)), " ")[0])
+        hints,figures = try_join(left," ")
+        self.assertEqual(hints[0]["initial_asset"], left.asset_rel)
+        self.assertEqual(figures[0].bbox,(30,100,600,500))
+        self.assertIs(figures[1],right)
+        with Image.open(self.root/"joined-p2-1.png") as crop:
+            with Image.open(path) as source:
+                self.assertEqual(crop.tobytes(), source.crop((18,60,360,300)).tobytes())

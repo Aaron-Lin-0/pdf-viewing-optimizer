@@ -243,7 +243,14 @@ def expand_embedded_crops(figures, regions, snapshot):
             overlap = max(0, min(r, u)-max(x, l))*max(0, min(b, v)-max(y, t))
             # A crop can include generous padding on one axis and still
             # cut off a substantial part of the source along the other.
-            if overlap >= .85*area and (u-l > 1.25*(r-x) or v-t > 1.25*(b-y)):
+            # A partial strip sometimes includes handwritten labels outside the
+            # slide on both sides of the short axis. Require the entire short
+            # axis of the slide plus a majority of the crop on the long axis.
+            cx, cy = (x+r)/2, (y+b)/2
+            strip = (l <= cx <= u and t <= cy <= v and overlap >= .5*area and (
+                (y <= t and v <= b and u-l >= 2*(r-x)) or
+                (x <= l and u <= r and v-t >= 2*(b-y))))
+            if strip or (overlap >= .85*area and (u-l > 1.25*(r-x) or v-t > 1.25*(b-y))):
                 matches.append((min(x, l), min(y, t), max(r, u), max(b, v)))
         if len(matches) != 1:
             continue
@@ -257,6 +264,48 @@ def expand_embedded_crops(figures, regions, snapshot):
         figures[index-1] = replace(figure, bbox=box, source="embedded context",
                                    asset_rel=f"assets/{target.name}")
     return expanded
+
+
+def preserve_intervening_ink(figures, markers, cleaned, snapshot):
+    """Keep visible marks between two same-row crops with adjacent source markers.
+
+    Widen only the left automatic raster crop. Neither guess a caption nor
+    treat the rescued image content as an equation transcription.
+    """
+    from dataclasses import replace
+    from PIL import Image
+    from .localvault_figures import norm_to_pixel_box
+    from .source_evidence import ink_mask
+
+    kept = []
+    for i, (a, b) in enumerate(zip(figures, figures[1:])):
+        if any(f.source != "deterministic" or f.asset_type != "png_crop" or f.uncertain
+               or not f.bbox or shallow_crop(f.bbox) for f in (a, b)):
+            continue
+        if a.page != b.page or cleaned[markers[i].source_span[1]:markers[i+1].source_span[0]].strip():
+            continue
+        x, y, r, bottom = a.bbox
+        l, t, u, v = b.bbox
+        gap = l-r
+        overlap = min(bottom, v)-max(y, t)
+        if .7*gap < 1 or gap > min(r-x, u-l) or overlap < max(1, .7*max(bottom-y, v-t)):
+            continue
+        gutter = (r+.15*gap, max(y,t), l-.15*gap, min(bottom,v))
+        with Image.open(snapshot) as image:
+            with image.crop(norm_to_pixel_box(gutter, *image.size)) as strip:
+                mask = ink_mask(strip)
+                # Ignore isolated speckles and a single rule crossing the gap.
+                if (mask > 0).mean() < .003 or (mask.any(axis=1)).mean() < .08:
+                    continue
+            box = (x, min(y,t), l, max(bottom,v))
+            target = snapshot.parent/f"joined-p{a.page}-{i+1}.png"
+            with image.crop(norm_to_pixel_box(box, *image.size)) as crop:
+                with target.open("xb") as stream:
+                    crop.save(stream, format="PNG")
+        figures[i] = replace(a, source="intervening ink", bbox=box, asset_rel=f"assets/{target.name}")
+        kept.append({"figure_id": a.figure_id, "initial_box": list(a.bbox), "initial_asset":a.asset_rel,
+                     "context_box":list(box), "gap":[r, max(y,t), l, min(bottom,v)]})
+    return kept
 
 
 def compare_prose(raw, readings):
