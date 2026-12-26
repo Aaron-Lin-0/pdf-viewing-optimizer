@@ -374,3 +374,30 @@ pinned renderer using `tools/build_boox_renderer.py` and set `BOOX_NOTES_RENDERE
 to its output before running those tests. GitHub Actions performs the same build.
 The public source pin, patch, source hashes and MIT notice are under
 `vendor/boox-renderer/`. Prebuilt executables and build workspaces stay local.
+
+## Notebook regression checks
+
+Use the development environment plus requirements-notebook.txt, Pandoc, XeLaTeX and the theme fonts. Run these commands from the repository root with a Windows desktop available.
+
+~~~powershell
+$env:PYTHONUTF8 = "1"
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_viewing_copy_gui.py'
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_*notebook*.py'
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_ocria_benchmark.py'
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_*.py'
+~~~
+
+The Windows polish pass ran 50 picker tests (49 passed, one skipped), 54 notebook tests and 13 OCRia benchmark-module tests (both groups passed). The dialog test uses a synthetic bundle, mocked file selection and file associations, real worker processes, Pandoc and XeLaTeX. OCRia tests simulate inference. No private PDFs or live inference are required.
+
+The offline boundary fixture used a single generated scan, two tall diagrams, a wide plot and long captions. For the before/after comparison the same input SHA-256 and figure IDs p1-f1 through p1-f3 were retained. The counts below include front matter. There were zero overfull warnings in each run.
+
+| Theme and layout | Display equations | Before | After |
+| --- | ---: | ---: | ---: |
+| times-academic, bounded | 9 | 4 | 4 |
+| times-academic, proportional | 12 | 3 | 3 |
+| times-academic, proportional, two columns | 12 | 2 | 2 |
+| none, proportional | 12 | 5 | 5 |
+
+The bounded case left a heading on page 2 before the fix. Visual inspection confirmed it moved to page 3 with the first figure. Zero warnings alone missed the defect. The styled template now respects the no-break state after headings and source markers and avoids page reservations inside a minipage. Native typography is unchanged. This does not establish OCR accuracy or guarantee that arbitrarily long captions fit a page.
+
+For a later authorized GPU smoke, select one representative PDF. Use the [OCRia plan and export commands](notebooks.md#run-examples) with a short range. Check one-page and multi-page automatic slots, cancel after a checkpoint, wait for the owned server to exit, then rerun with the same range and profile. Confirm checkpoint reuse, compare the original hash and review each transcription, equation, crop and caption against the source. Keep private evidence out of Git.

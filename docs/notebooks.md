@@ -2,7 +2,14 @@
 
 This opt-in study derivative can omit, reorder or misread content and loses original geometry and interactive features. Keep the original. Review every page. No viewing-copy verification applies. Use trusted PDFs, caches and templates only. XeLaTeX runs with shell escape disabled, but TeX is not sandboxed.
 
-In **Create Viewing Copies**, select **LaTeX notebook…**. Pick one PDF or choose **render-only** and browse to a completed bundle. Name a fresh folder. **Plan only** checks selection and required executables without inference. Use the console for progress. The controls and cache are independent of viewing-copy settings.
+## Windows quick start
+
+1. Open **Create Viewing Copies.cmd** and choose **LaTeX notebook…** (Alt+N). The main window's verification checkbox applies only to viewing copies. It starts checked for **Skip verification**.
+2. Browse to a trusted PDF or select **render-only** and browse to a completed bundle. Check the suggested new folder. Existing names get a numeric suffix. Leave Pages blank for all pages or enter a range such as `2-5`.
+3. Choose a theme. **Sample** opens its bundled synthetic image without inference. **Advanced settings** exposes figure sizing, crop/caption JSON, paper, columns, margins, fonts, size and heading family. Blank fields inherit the preset. OCRia slots and MTP are enabled only in explicit OCRia mode. Auto chooses the engine itself.
+4. **Plan only** checks selection and reports the engine without running inference. A plan cannot prove the fonts, model or GPU will work. **Export notebook** (Ctrl+Enter) starts a separate worker. Auto can start local inference. Use Digital or Render-only to avoid it.
+5. **Show log** displays worker output. The moving bar indicates activity. **Cancel** requests an interrupt in that worker. A native operation may have to return first. Wait for it to stop before retrying. Successful checkpoints can be reused. If publication already finished, keep the bundle and choose a new folder.
+6. Open **PDF**, **Review**, **TeX**, **Markdown**, **Assets** or **Folder** after export. Windows uses the registered file association. Compare every source page, including pages without flags. To correct a crop or caption, use [figure edits](#original-figure-crops-and-sizing) and render again to a fresh folder.
 
 ## Choose the exporter
 
@@ -46,7 +53,7 @@ OCRia uses a single page rendered at 300 DPI initially and downsampled to the pr
 
 ## Long-run progress, failures and recovery
 
-The console prints model-file validation, cached versus pending page counts, the active slot/MTP profile, server log location, GPU readiness and each successful checkpoint. While a request is still running it prints a heartbeat roughly every 20 seconds. A dense page may take much longer than an ordinary slide; elapsed time alone does not mean the model is stuck.
+The CLI console and dialog log show model-file validation, cached versus pending page counts, the active slot/MTP profile, server log location, GPU readiness and each successful checkpoint. While a request is still running it prints a heartbeat roughly every 20 seconds. A dense page may take much longer than an ordinary slide; elapsed time alone does not mean the model is stuck.
 
 The initial GPU check retains the existing 6,400 MiB free-VRAM floor and rejects competing inference/simulation processes. It is not a reservation or a runtime cap, and there are no new hard RAM or temperature cutoffs. The floor can be set lower or higher for a particular machine using the process environment (OCRIA_MIN_FREE_VRAM_MIB); for example, in PowerShell, $env:OCRIA_MIN_FREE_VRAM_MIB = "6200". A lower threshold is not proof that the model fits without spill; check actual GPU and RAM/paging behavior. Keep competing model/simulation jobs closed.
 
@@ -70,6 +77,8 @@ Use `--from-cache DIR --render-only` with a LocalVault review bundle, an export-
 | notebook.log / diagnostics | Compile evidence, including failed build diagnostics |
 | theme.yaml, book.tex.j2 | Editable configuration/template if exported |
 | preview/ | Output page PNGs when requested |
+
+In `review.json`, `review_flags_by_source_page` groups deterministic checks by original PDF position. Look for incomplete or empty pages, repeated lines or pages, unmatched math delimiters, equation or script count differences between Markdown and stored rows, uncertain crops, figure count differences and literal fallback. A discrepancy can be intentional. Both representations can also omit the same material. These checks do not compare handwriting to a reference transcription. `ocr_accuracy` stays `not measured`. Compiler warnings and page flags are counted separately. Raw text and existing crop decisions are unchanged.
 
 Compare signs, subscripts, exponents, units, tables, reading order, captions, diagrams, missing/duplicated content and source labels against the original. Blank or unusable material can fall back to a source snapshot. No compile warnings does not mean no OCR errors.
 

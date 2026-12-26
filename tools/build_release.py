@@ -21,8 +21,9 @@ PROGRAM += ["notebook_pdf.py", "notebook_gui.py", "requirements-notebook.txt",
             "notebook_export/templates/notebook/book.tex.j2", "notebook_export/templates/notebook/native.tex.j2"]
 PROGRAM += [f"notebook_export/{name}.py" for name in NOTEBOOK_MODULES]
 PROGRAM += [f"notebook_export/templates/notebook/themes/{name}.yaml" for name in NOTEBOOK_THEMES]
+PROGRAM += [f"examples/notebook-themes/{theme}.png" for theme in NOTEBOOK_THEMES]
 DOCS=["docs/notebooks.md", "examples/notebook-themes/comparison.png",
-      *[f"examples/notebook-themes/{theme}.{ext}" for theme in NOTEBOOK_THEMES for ext in ("pdf", "png")],
+      *[f"examples/notebook-themes/{theme}.pdf" for theme in NOTEBOOK_THEMES],
       'docs/boox-note-handoff.md','docs/adr-batch-workflow.md','docs/audit-repair-walkthrough.md','docs/comparison.md',
       'docs/overnight-benchmark.md',
       'docs/design.md','docs/optimizer-comparison-handoff.md','docs/quick-lossless-plan.md',

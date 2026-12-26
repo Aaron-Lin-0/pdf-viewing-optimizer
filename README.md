@@ -6,7 +6,7 @@ Supports vector, bitmap/scanned and mixed PDFs. BOOX handwriting has dedicated o
 
 Original files and existing output/report files are never overwritten. No personal PDFs are included in this repository; tests generate their own fixtures.
 
-For editable study notes, choose **LaTeX notebook…** or run `Create LaTeX Notebook.cmd` with a PDF and options. This separate [optional notebook workflow](docs/notebooks.md) reflows text and figures. Check every transcription against the original. Viewing-copy verification does not apply.
+For editable study notes, choose **LaTeX notebook…** (Alt+N), check **Plan only**, then **Export notebook**. For the CLI run `Create LaTeX Notebook.cmd` with a PDF and options. This separate [optional notebook workflow](docs/notebooks.md) reflows text and figures. Check every transcription against the original. Viewing-copy verification does not apply.
 
 ## Start here on Windows
 
@@ -190,7 +190,7 @@ concurrently, capped by the reviewed worker count. It can reduce generation time
 large files but raises simultaneous RAM and disk traffic; dependent packing,
 verification, timing, documents and publication remain ordered.
 The progress bar shows the whole batch and advances through stages and reported
-page checks. The percentage is approximate and reaches 100% when the batch finishes.
+page checks. The bar estimates work within each file.
 The completed-file count is exact. The status line shows the active filename and
 stage. The activity log follows new entries when you are at the bottom and
 stays put while you read or select earlier text.
