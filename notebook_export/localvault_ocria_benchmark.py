@@ -98,6 +98,7 @@ def server(models, folder, session, executable, *, image_limit=16384, mtp4_pair=
             raise OCRiaServerStartupError(f"Could not launch {executable}: {exc}") from exc
         try:
             for attempt in range(180):
+                config.check_cancelled()
                 if proc.poll() is not None:
                     raise OCRiaServerStartupError(f"OCRia startup exited with code {proc.returncode}. See {log_path}")
                 try:
@@ -339,6 +340,7 @@ def profile_hash(spec):
 def wait_for_idle():
     reason = "GPU busy"
     for attempt in range(30):
+        config.check_cancelled()
         if idle():
             return
         if attempt % 5 == 0 or attempt == 29:
@@ -427,6 +429,7 @@ def extract_pages(source, doc, numbers, cache, spec):
     def run_sequential(todo, *, fallback):
         pending = list(todo)
         for launch in range(2):
+            config.check_cancelled()
             log_dir = (cache / "sequential-server" if fallback else cache)
             if launch:
                 log_dir = cache / "sequential-restart"
@@ -437,6 +440,7 @@ def extract_pages(source, doc, numbers, cache, spec):
                     with server(models, log_dir, health, config.OCRIA_SERVER,
                                 image_limit=spec["image_ceiling"], slots=1, mtp=mtp) as url:
                         while pending:
+                            config.check_cancelled()
                             n = pending[0]
                             try:
                                 pages[n] = process(n, image_for(n), url, sequential=fallback)
@@ -465,6 +469,7 @@ def extract_pages(source, doc, numbers, cache, spec):
                                        f"Check logs under {cache}; rerun to resume, or try --ocria-mtp 0 --ocria-slots 1.") from exc
 
     if missing:
+        config.check_cancelled()
         if slots == 1:
             run_sequential(missing, fallback=False)
         else:
@@ -482,13 +487,15 @@ def extract_pages(source, doc, numbers, cache, spec):
                         transport_failed = False
 
                         def submit():
+                            config.check_cancelled()
                             n = next(remaining, None)
                             if n is not None:
                                 pending[pool.submit(process, n, image_for(n), url)] = n
                         submit()
                         submit()
                         while pending:
-                            done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                            config.check_cancelled()
+                            done, _ = wait(pending, timeout=1, return_when=FIRST_COMPLETED)
                             for future in done:
                                 n = pending.pop(future)
                                 try:

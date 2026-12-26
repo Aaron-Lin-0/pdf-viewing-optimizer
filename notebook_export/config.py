@@ -35,3 +35,13 @@ NOTEBOOK_PRESETS = {
 NOTEBOOK_OUTLINE_SAMPLING = dict(NOTEBOOK_SAMPLING, temperature=0.4, seed=42)
 NOTEBOOK_REVIEW_SAMPLING = dict(NOTEBOOK_SAMPLING, temperature=0.2, top_k=10, seed=43,
                                 reasoning_effort="high", reasoning_budget_tokens=8192, max_tokens=24576)
+
+
+# Set only in the dialog's private worker. Raise between operations so
+# native image writes, TeX subprocesses and checkpoint publication finish.
+cancel_request: Path | None = None
+
+
+def check_cancelled():
+    if cancel_request is not None and (cancel_request.exists() or not cancel_request.parent.exists()):
+        raise KeyboardInterrupt

@@ -125,6 +125,27 @@ class NotebookRenderingTests(unittest.TestCase):
                 else:
                     self.assertIn("1.1 Load paths", first)
 
+    def test_cancellation_after_staging_removes_partial_files(self):
+        cache, source, sha, _ = boundary_bundle(self.root)
+        stop = self.root / "stop"
+        dest = self.root / "out"
+
+        def stage(folder, *args, **kwargs):
+            (folder / "assets").mkdir()
+            with (folder / "assets/partial.png").open("wb") as stream:
+                stop.touch()
+                stream.write(b"partial")
+            return "staged"
+
+        with patch.object(config, "cancel_request", stop), patch.object(nb, "build_sources", stage), \
+                patch.object(nb, "compile_book") as compile_book, patch.object(nb.shutil, "which", return_value="tool"):
+            with self.assertRaises(KeyboardInterrupt):
+                nb.build(None, dest, from_cache=cache)
+            compile_book.assert_not_called()
+        self.assertFalse(dest.exists())
+        self.assertFalse(list(self.root.rglob("partial.png")))
+        self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), sha)
+
     def test_selectable_font_presets(self):
         from notebook_export import localvault_notebook_themes as themes
         self.assertEqual(set(themes.BUILTIN_THEMES), {
@@ -226,6 +247,8 @@ class NotebookRenderingTests(unittest.TestCase):
         self.assertIn("Review source", " ".join(extracted))
 
     def test_caption_escaped_markup_and_greek_symbols(self):
+        for glyph, letter in zip("𝐸𝑗ℎ𝑥", "Ejhx"):
+            self.assertIn(r"\ensuremath{" + letter + "}", lv_latex.notebook_visible_symbols(glyph))
         cap = lv_latex.notebook_caption_tex("\u03c1<sub>f</sub> & \u03b8 [A] <sup>2</sup> \\input{secret}")
         self.assertIn(r"\ensuremath{\rho}", cap)
         self.assertIn(r"\textsubscript{f}", cap)

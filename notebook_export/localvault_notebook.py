@@ -592,6 +592,7 @@ def extract_digital_pages(
 
     with pdfplumber.open(source) as pl_pdf:
         for n in numbers:
+            config.check_cancelled()
             pdf_page = doc[n - 1]
             try:
                 digital = figs_api.is_digital_page(pdf_page)
@@ -823,6 +824,7 @@ def build_sources(
     first_page_num = next(iter(pages), None)
 
     for n, entry in pages.items():
+        config.check_cancelled()
         page_outline = outline.get(n, {})
         heading_emitted = False
         for key, command, level in (("chapter", r"\chapter", 2), ("section", r"\section", 3), ("subsection", r"\subsection", 4)):
@@ -1051,6 +1053,7 @@ def compile_book(folder, tex, warnings):
     lines = tex.splitlines()
     previous = None
     for _ in range(16 + 2 * tex.count("% OCRIA START ")):
+        config.check_cancelled()
         atomic_write_text(folder / "notebook.tex", "\n".join(lines) + "\n")
         result = subprocess.run(
             ["xelatex", "-no-shell-escape", "-halt-on-error", "-interaction=nonstopmode", "notebook.tex"],
@@ -1147,6 +1150,8 @@ def review_flags(pages, figures, tex):
             if re.search(r"(?<!\\)\$", remainder) or any(
                     raw.count(left) != raw.count(right) for left, right in ((r"\[", r"\]"), (r"\(", r"\)"))):
                 issues.append("Check unmatched math delimiters.")
+            if re.search(r"(?m)^#{1,6}[ \t]+(?:[^\n]*=[ \t]*|[∑∫∏])[ \t]*$", remainder):
+                issues.append("Possible split equation in a heading. Check reading order and scripts.")
             if len(math) != len(recorded):
                 issues.append("Equation counts differ between Markdown and saved blocks. Check segmentation.")
             if any(re.search(r"(?<!\\)[_^]\s*(?:$|[}_^]|\{\s*\})", expr)
@@ -1233,6 +1238,7 @@ def _stage_compile_and_publish(
                 if ids.count(key) != 1:
                     raise ValueError(f"Unknown or ambiguous figure ID: {key}")
             review_extra["figure_overrides"] = edits
+        config.check_cancelled()
         themes_api.save_theme(resolved_theme, folder / "theme.yaml")
         if export_template:
             themes_api.export_editable_template(folder, resolved_theme, template_path=template_path)
@@ -1277,6 +1283,7 @@ def _stage_compile_and_publish(
             (folder / f"notebook.{ext}").unlink(missing_ok=True)
         if destination.exists():
             raise FileExistsError(destination)
+        config.check_cancelled()
         folder.rename(destination)
     console.print_summary_box(
         "Notebook",
@@ -1320,6 +1327,7 @@ def build(
     ocria_mtp=4,
     plan=False,
 ):
+    config.check_cancelled()
     destination = destination.resolve()
     if destination.exists() and not plan:
         raise FileExistsError(f"Choose a new output folder. Already exists: {destination}")
@@ -1345,12 +1353,14 @@ def build(
     if cache_source is not None:
         if figure_fallback == "vision":
             raise ValueError("Offline rendering cannot use vision fallback")
+        config.check_cancelled()
         cached = load_cached_source(
             Path(cache_source),
             source_pdf=source,
             page_spec=page_spec,
             engine=engine,
         )
+        config.check_cancelled()
         if plan:
             print(
                 console.info(
@@ -1442,6 +1452,7 @@ def build(
 
     if effective_engine != "ocria" and (ocria_slots != "auto" or ocria_mtp != 4):
         raise ValueError("OCRia slots/MTP settings require the OCRia engine")
+    config.check_cancelled()
     if plan:
         if effective_engine == "ocria":
             print(console.info(f"OCRia: {spec['slots']} slot(s), MTP {spec['mtp']}, "
@@ -1477,6 +1488,7 @@ def build(
 
                 pages = ocria.extract_pages(source, doc, numbers, cache, spec)
                 outline = source_outline(doc, numbers, source.stem)
+            config.check_cancelled()
             engine_meta = spec if effective_engine == "ocria" else {"digital": True}
             _stage_compile_and_publish(
                 destination=destination,

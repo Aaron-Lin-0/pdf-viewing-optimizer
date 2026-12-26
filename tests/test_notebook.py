@@ -50,6 +50,8 @@ class NotebookTests(unittest.TestCase):
         self.assertIn("source page 3", " ".join(flags["5"]))
         self.assertIn("Incomplete", " ".join(flags["6"]))
         self.assertNotIn("8", flags)
+        split = nb.review_flags({2: {"raw_markdown": "## 𝐸 =\n\n## ∑\n\n𝑥"}}, {}, "")
+        self.assertIn("split equation", " ".join(split["2"]))
         self.assertEqual(entry["raw_markdown"], raw)
 
     def test_neighbors_and_resume(self):

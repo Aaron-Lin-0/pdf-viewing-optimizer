@@ -171,6 +171,16 @@ _NOTEBOOK_MATH_GLYPHS = {
 }
 
 
+# Mathematical italic Latin letters from PDF text extraction. Lowercase
+# italic h is encoded as Planck's constant rather than at U+1D455.
+_NOTEBOOK_MATH_GLYPHS.update({
+    chr(start + index): chr(ord(letter) + index)
+    for start, letter in ((0x1D434, "A"), (0x1D44E, "a"))
+    for index in range(26) if start + index != 0x1D455
+})
+_NOTEBOOK_MATH_GLYPHS["ℎ"] = "h"
+
+
 def notebook_visible_symbols(tex: str) -> str:
     """Render common source symbols using fonts guaranteed by the TeX math setup.
 
