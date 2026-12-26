@@ -401,7 +401,7 @@
 \newlength{\lv@figurelimit}
 \newlength{\lv@figuretarget}
 \newcommand{\lvfigure}[4]{%
-  \par\addvspace{<< theme.figure_vspace >>}%
+  \par\if@nobreak\else\addvspace{<< theme.figure_vspace >>}\fi%
   \sbox{\lv@figbox}{%
     \begin{minipage}{\linewidth}%
       \centering
@@ -431,8 +431,14 @@
     \end{minipage}%
   }%
   \def\lv@mc@name{multicols}%
-  \ifx\@currenvir\lv@mc@name\else
-    \Needspace{\dimexpr\ht\lv@figbox+\dp\lv@figbox+1.5\baselineskip\relax}%
+  % Keep LaTeX's no-break after a heading or source marker. Forcing a
+  % break here would strand it. TeX can move both before the heading.
+  \if@nobreak\else
+    \ifinner\else
+      \ifx\@currenvir\lv@mc@name\else
+        \Needspace{\dimexpr\ht\lv@figbox+\dp\lv@figbox+1.5\baselineskip\relax}%
+      \fi
+    \fi
   \fi
   \noindent\usebox{\lv@figbox}%
   \par\addvspace{<< theme.figure_vspace >>}%

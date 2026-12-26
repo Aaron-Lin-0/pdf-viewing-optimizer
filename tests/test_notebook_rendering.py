@@ -25,6 +25,36 @@ from notebook_export import localvault_ocria_benchmark as ocria
 from notebook_export import localvault_ocria_render as renderer
 
 
+def boundary_bundle(root):
+    """Offline scan with tall adjacent crops, a wide plot and dense display math."""
+    cache = root / "bundle"
+    (cache / "input").mkdir(parents=True)
+    source = root / "Mechanics.pdf"
+    boxes = [(80, 60, 410, 650), (450, 60, 780, 650), (80, 730, 905, 950)]
+    raw = [rf"$$E_{{{i}}} = \sum_{{j=1}}^n k_j x_j^2 / 2$$" for i in range(12)]
+    raw.append("## Load paths")
+    edits = {}
+    with Image.new("RGB", (800, 1000), "white") as img:
+        draw = ImageDraw.Draw(img)
+        for index, (name, box) in enumerate(zip(("Axial", "Radial", "Combined"), boxes), 1):
+            x, y, r, b = box
+            draw.rectangle((x*.8+8, y+8, r*.8-8, b-8), outline="black", width=4)
+            draw.line((x*.8+12, b-12, r*.8-12, y+index*20), fill="black", width=4)
+            raw.append(f"![drawing: {name}]")
+            edits[f"p1-f{index}"] = {"bbox": box, "caption": name + " load. " +
+                "The dotted reference axis intersects the span at the center of the test section. " * 2}
+        img.save(cache / "input/1.png")
+        img.save(source)
+    sha = hashlib.sha256(source.read_bytes()).hexdigest()
+    (cache / "review.json").write_text(json.dumps({
+        "source": str(source), "source_sha256": sha, "engine": "ocria",
+        "outline": {"1": {"chapter": "Energy"}},
+        "pages": {"1": {"page": 1, "raw_markdown": "\n\n".join(raw)}}}))
+    override = root / "edits.json"
+    override.write_text(json.dumps({"source_sha256": sha, "coord_system": figures.COORD_SYSTEM, "figures": edits}))
+    return cache, source, sha, override
+
+
 class NotebookRenderingTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -51,6 +81,49 @@ class NotebookRenderingTests(unittest.TestCase):
         img.save(dest)
         img.close()
         return dest
+
+    @unittest.skipUnless(shutil.which("xelatex") and shutil.which("pandoc"), "TeX and Pandoc required")
+    def test_boundary_captions_and_heading_from_cache(self):
+        cache, source, sha, edits = boundary_bundle(self.root)
+        for theme, columns, sizing in (("times-academic", 1, "bounded"),
+                                       ("times-academic", 2, "proportional"),
+                                       ("none", 1, "proportional")):
+            with self.subTest(theme=theme, columns=columns):
+                dest = self.root / (theme + str(columns))
+                if sizing == "bounded":
+                    # Leave space for a heading alone above the bottom margin.
+                    data = json.loads((cache / "review.json").read_text())
+                    raw = data["pages"]["1"]["raw_markdown"]
+                    data["pages"]["1"]["raw_markdown"] = "\n\n".join(raw.split("\n\n")[3:])
+                    variant = self.root / "shorter"
+                    shutil.copytree(cache, variant)
+                    (variant / "review.json").write_text(json.dumps(data))
+                else:
+                    variant = cache
+                nb.build(None, dest, from_cache=variant, theme=theme, figure_overrides=edits,
+                         theme_overrides={"columns": columns, "figure_sizing": sizing})
+                report = json.loads((dest / "review.json").read_text())
+                self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), sha)
+                self.assertEqual(report["source_sha256"], sha)
+                self.assertFalse(report["warnings"], report["warnings"])
+                self.assertEqual([f["figure_id"] for f in report["figures"]["1"]],
+                                 ["p1-f1", "p1-f2", "p1-f3"])
+                tex = (dest / "notebook.tex").read_text()
+                self.assertEqual(tex.count(r"\formula{E_"), 12 if sizing == "proportional" else 9)
+                pages = []
+                with pdfium.PdfDocument(dest / "notebook.pdf") as doc:
+                    for page in doc:
+                        with nb.closing(page.get_textpage()) as text:
+                            pages.append(" ".join(text.get_text_bounded().split()))
+                        page.close()
+                for caption in ("Axial", "Radial", "Combined"):
+                    self.assertEqual(sum(t.count(caption) for t in pages), 1)
+                first = next(t for t in pages if "Axial" in t)
+                if sizing == "proportional":
+                    self.assertIn(r"\hfill\begin{minipage}", tex)
+                    self.assertIn("Radial", first)
+                else:
+                    self.assertIn("1.1 Load paths", first)
 
     def test_selectable_font_presets(self):
         from notebook_export import localvault_notebook_themes as themes
