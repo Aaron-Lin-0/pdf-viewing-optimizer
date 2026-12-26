@@ -13,7 +13,7 @@ This opt-in study derivative can omit, reorder or misread content and loses orig
 
 ## Accuracy and review
 
-These settings apply only to study notebooks. No handwriting database, fine-tuning, personal symbol collection or remote verifier is used. Page caches, source snapshots and any decisions you save are private local files. They are never used to recognize another document.
+These settings apply only to study notebooks. No handwriting database or training is required. All inference is local. Cross-document handwriting examples are disabled unless you choose a crop, a folder and a label. Page caches, source snapshots and saved decisions stay private to the local workflow.
 
 | Accuracy | What the exported notebook contains | Extra inference |
 | --- | --- | --- |
@@ -21,9 +21,11 @@ These settings apply only to study notebooks. No handwriting database, fine-tuni
 | **thorough** | Also checks graphic regions, includes original pages for comparison and reports equation disagreements. | Live OCRia rereads pages containing recognized display math, inline equalities, figure markers, numeric tables or repeated passages. |
 | **fidelity-first** | Shows a source snapshot for **every undecided page**. Only accepted or corrected pages are typeset. | Live OCRia rereads every complete page. |
 
+The fast setting retains the existing one-pass behavior. In the two advanced modes, **Compare… → Equations** shows per-expression checks and alternate readings. **Advanced settings → Units JSON** supplies known dimensions. **Second local model** is optional and requires explicit OCRia selection.
+
 Thorough and fidelity-first require a Markdown bundle with the source PDF available for offline use. **Render-only never starts OCR**. An existing bundle can be checked and typeset again, but absent regional readings stay absent. Digital never starts OCR. A source snapshot is a rendered image with finite resolution. It cannot replace the original PDF. If a page needs a snapshot and none is available, supply the original PDF alongside the cache.
 
-In live OCRia mode the second pass uses the same local OCRia model, in one slot with the selected MTP, after the main server exits. It reads two overlapping bands along the longer page axis with the original prompt and a separate pixel budget. The second pass is slower. A regional reading can split an equation or see it twice. Only distinct normalized equation strings are compared across overlapping bands. No vote or model response replaces the first reading. Missing regions remain reviewable and retryable. Page and region cache keys bind the source, profile and region, with an additional first-draft digest for regions.
+In live OCRia mode the second pass uses the same local OCRia model, in one slot with the selected MTP, after the main server exits. It reads two overlapping bands along the longer page axis with the original prompt and a separate pixel budget. One ordered inference worker overlaps image preparation with decoding. The same one-slot server can then handle focused crops. The extra readings cost time. A regional reading can split an equation or see it twice. Only distinct normalized equation strings are compared across overlapping bands. No vote or model response replaces the first reading. Missing regions remain reviewable and retryable. Page and region cache keys bind the source, profile and region, with an additional first-draft digest for regions.
 
 ### Compare and correct
 
@@ -41,9 +43,61 @@ In live OCRia mode the second pass uses the same local OCRia model, in one slot 
 ### What the checks mean
 
 - Repeated runs of three substantial blocks and possible numeric OCR tables are review triggers. Legitimate repetition and actual tables can also trigger them. Neither check proves fabrication. Chart values in prose and some unusual table formats can escape detection.
-- The checks cover broken delimiters, selected missing operands, incomplete expressions and simple integer arithmetic. They do not establish algebraic equivalence or validate units. A flagged source mistake is left intact.
+- Fast checks broken delimiters, selected missing operands, incomplete expressions and simple integer arithmetic. Advanced modes also perform the [engineering checks](#engineering-checks) below. A flagged source mistake is left intact.
 - Graphic coverage compares raster candidates and embedded image placements with proposed figure rectangles. Text, grids and page decorations can trigger false positives. A partial automatic raster crop can expand to include a single enclosing image and nearby strokes. The previous crop remains available in assets. Manual boxes and vector clips are unchanged. Full-page fallbacks in the advanced modes link to source context.
 - `pages[N].inspection.reviewed_equations` counts matching occurrences of normalized display equations and inline equalities in a human-reviewed page. Signs and scripts matter. Accepting the unchanged draft is self-agreement. It cannot provide an independent accuracy estimate. Use separately prepared references for evaluation. Compiler warning counts, crop coverage and model agreement do not measure recognition accuracy.
+
+## Engineering checks
+
+Use a trusted PDF or completed bundle. These commands use the notebook accuracy selector, which is independent of the viewing-copy profile.
+
+~~~powershell
+& ".\Create LaTeX Notebook.cmd" ".\notes.pdf" --engine ocria --accuracy thorough --pages 1-3 --units-file ".\units.json" --output ".\exports\review"
+& ".\Create LaTeX Notebook.cmd" --from-cache ".\exports\review" --render-only --accuracy thorough --units-file ".\units.json" --output ".\exports\recheck"
+~~~
+
+The optional units file maps LaTeX symbols to physical units. Escape backslashes as JSON requires. A base declaration applies to indexed forms unless you specify an override. Use separate exports for sections where a symbol has different meanings. The following example applies only where the notes define these quantities accordingly.
+
+~~~json
+{
+  "p": "Pa",
+  "\\rho": "kg/m^3",
+  "\\phi": "m^2/s",
+  "V": "m/s",
+  "g": "m/s^2",
+  "y": "m"
+}
+~~~
+
+In this example adding velocity potential to pressure is dimensionally inconsistent. Without known definitions the checker does not assume that every phi represents a velocity potential. It can infer some definitions such as “$p$ is pressure” and quantities carrying units on the same page. Check the assumptions in **Checks and readings**. Prefer explicitly typeset units like `3\text{ km}` to ambiguous juxtaposition.
+
+The checker uses a restricted expression parser and bounded rational polynomial arithmetic. It never evaluates an OCR string as Python. It can compare continued lines, explicit rearrangements, simple substitutions and conversions, integer powers, fraction signs and antiderivatives by differentiation. It flags changes such as a dropped zero subscript or a vector losing its arrow. Trigonometric factors in the supported grammar are symbolic atoms. Results are conditional on valid denominators. The checker does not solve general systems, infer all constants, prove domain equivalence, perform arbitrary integration, or interpret every alignment, matrix, differential, cross-out or diagram. A legitimate new assumption or changed notation can produce a flag.
+
+The `math_status_counts` summary and `pages[N].inspection.math_review` distinguish four outcomes.
+
+| Status | How to use it |
+| --- | --- |
+| analyzed | At least one limited check ran. Inspect the named checks before trusting the result. |
+| review | Inspect the stated discrepancy or alternative against the source. |
+| unresolved | A parsed definition or step lacks sufficient context for a conclusion. |
+| unsupported | The expression or some operation exceeded the supported grammar or limits. Inspect its reason. |
+
+Neither an analyzed expression nor a verifier “match” certifies the handwriting. A second model can agree with an erroneous crop. Separate conflicting evidence stays visible. Use **Keep original** whenever unsure.
+
+### Source, shape and reading evidence
+
+- In **Compare…**, choose **Original**, **Coverage**, or one of the available **paths**, **colored** and **images** views. Coverage uses green for associated text, blue for crops, amber for uncertain regions, red for unmapped candidates and gray for context. Coverage of a band is not proof of transcription. The sparse layer views are diagnostic approximations. They can contain ordinary vector graphics, lose transparency or omit unsupported transforms. They never replace the original.
+- Each compressed `evidence/paths-N.jsonl.gz` record includes available drawing commands, sequence, layer, width and colors. The PDF draw order does not establish the physical pen order. The BOOX adapter source reads timestamped shape entries and pressure samples for supported native formats. Those values cannot be reconstructed reliably from an exported PDF. This notebook workflow consumes PDFs, not native pen streams.
+- In live Thorough mode a disputed page receives at most one automatic detail read. Fidelity-first can inspect up to three likely line regions on each complete page. Candidate selection uses ink density and horizontal features. A candidate may include a heading, drawing or more than one equation. No candidate is silently treated as ground truth.
+- In **Equations**, choose an expression. **Next to check** steps through flagged or unresolved items. The pane shows the exported draft, available TeX preview, token changes, and structural cues for fractions, integrals, scripts, parentheses and equalities. Preview generation uses only allowlisted expressions and disables shell escape. A failed preview leaves the draft reviewable. A uniquely matched single-expression OCR crop can be compared automatically. Otherwise drag a rectangle on the source and choose **Compare shape**. Detected bars and relative component heights are hints, not symbol recognition.
+- Choose **Retry OCR…** on a selected crop to prepare a fresh one-page export. Review the settings, then choose **Export notebook**. Equivalent CLI options are `--engine ocria --accuracy thorough --pages 1 --retry-region 120 230 810 450`. Coordinates use the displayed page from top left on a 0–1000 scale. The worker can reuse matching full-page checkpoints. Different slot profiles can require another full-page reading. A manual retry gets its own evidence directory. Inspect **Checks and readings** before applying anything to the Markdown.
+- To opt into handwriting examples, drag a crop and choose **Examples…**. Confirm a label and a private folder to save one image and label in a new JSON file. Select lookup to compare the crop with that folder's normalized shapes. No examples are saved on ordinary corrections. The suggested labels are not confidence scores, are never inserted automatically and are not sent to a model. No automatic training or database service runs.
+
+### Optional local second model
+
+Only enable **Second local model** or `--independent` with a configured local vision pair and explicit `--engine ocria` in an advanced mode. Set `NOTEBOOK_VERIFIER_MODEL` and `NOTEBOOK_VERIFIER_PROJECTOR` to the GGUF files, or supply `chandra-ocr-2.Q8_0.gguf` and `chandra-ocr-2.mmproj-q8_0.gguf` under `OCRIA_MODEL_DIR`. Both files must exist. Plan mode checks them without inference. Never enable it for a render-only run.
+
+The OCRia server exits before the second server starts. The reviewer gets a crop and its proposed reading over loopback. It does not get tools. Review verdicts are associated with model and candidate hashes. Missing or unusable responses generate warnings. This is experimental. A tested verifier agreed with a wrong exponent. Its opinion cannot approve a page. No remote model or network service is required.
 
 ## Choose the exporter
 

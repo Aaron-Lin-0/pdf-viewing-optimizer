@@ -6,7 +6,7 @@ Supports vector, bitmap/scanned and mixed PDFs. BOOX handwriting has dedicated o
 
 Original files and existing output/report files are never overwritten. No personal PDFs are included in this repository; tests generate their own fixtures.
 
-For editable study notes, choose **LaTeX notebook…** (Alt+N), check **Plan only**, then **Export notebook**. For the CLI run `Create LaTeX Notebook.cmd` with a PDF and options. This separate [optional notebook workflow](docs/notebooks.md) reflows text and figures. Check every transcription against the original. Viewing-copy verification does not apply. Use **Compare…** to review against the original. [Fidelity-first](docs/notebooks.md#accuracy-and-review) keeps original page images until you explicitly approve or correct a draft. No handwriting database is required.
+For editable study notes, choose **LaTeX notebook…** (Alt+N), check **Plan only**, then **Export notebook**. For the CLI run `Create LaTeX Notebook.cmd` with a PDF and options. This separate [optional notebook workflow](docs/notebooks.md) reflows text and figures. Check every transcription against the original. Viewing-copy verification does not apply. Use **Compare…** to review against the original. [Fidelity-first](docs/notebooks.md#accuracy-and-review) keeps original page images until you explicitly approve or correct a draft. No handwriting database is required. For equation, units and crop checks, select **thorough** and open [Compare → Equations](docs/notebooks.md#engineering-checks).
 
 ## Start here on Windows
 

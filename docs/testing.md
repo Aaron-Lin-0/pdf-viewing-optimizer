@@ -432,3 +432,60 @@ For an independent benchmark, select representative pages before looking at OCR 
 ~~~
 
 Compare strict hits, allowed variants, known wrong and missed expressions on the same held-out references. Report separately how many pages were withheld, how many corrections were human edits and how many diagrams were missing or mislabeled. The scorer identifies withheld draft rows as such. An accepted draft is not independent evidence. For reviewer calibration, label injected errors and untouched controls independently, then count missed defects and false alarms. Do not report an accuracy percentage for a handful of selected examples or assume a regional disagreement identifies which version is correct.
+
+### Engineering checks and full-page references
+
+Run the focused geometry, symbolic and UI checks in a configured notebook environment. The tests build synthetic inputs and use simulated server responses.
+
+~~~powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_engineering_math.py'
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_notebook_evidence.py'
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_notebook_accuracy.py'
+~~~
+
+For character and formula comparisons, make a reference file independently of the model. Include complete Markdown for each scored page, including dollar-delimited equations, and classify the prose as printed, handwritten or mixed. Consequential-error labels must be independently adjudicated for that draft. Exclude ambiguous pages explicitly.
+
+~~~json
+{
+  "source_sha256": "<digest of reference PDF>",
+  "independently_reviewed": true,
+  "pages": {
+    "1": {"kind": "handwritten", "markdown": "Speed $v_1=x-y$", "consequential_error": true},
+    "2": {"exclude": "unreadable"}
+  }
+}
+~~~
+
+~~~powershell
+.\.venv\Scripts\python.exe tools/score_notebook_fidelity.py exports/draft/review.json references.json --output fidelity.json
+~~~
+
+This scores raw drafts including withheld pages. Character rates use normalized prose with math, image markers and tables removed. Equation recall counts exact normalized occurrences, with order edits reported separately. Math edit rates count tokens and expression separators. Page-level flag recall is a coarse detection measure. A flag about a different problem on the same page can still count as a hit. Missing denominators yield null metrics. Human assessment is still required for captions, table data, clipped diagrams, ambiguity, cancellations and reading order. The development targets are not measured accuracy claims.
+
+### Repeating the notebook timing experiment
+
+Use frozen builds, the same runtime, GPU guards, source bytes, page order, model/profile, typography and review rules. The benchmark tools need psutil. Allow one live process tree at a time. Use fresh private destinations. Do not benchmark during an unrelated comparison.
+
+~~~powershell
+.\.venv\Scripts\python.exe tools/benchmark_notebook.py $source --pages $selection --build $baselineBuild --output $baseline --pairs 2
+.\.venv\Scripts\python.exe tools/benchmark_notebook.py $source --pages $selection --build $candidateBuild --output $candidate --pairs 2
+.\.venv\Scripts\python.exe tools/compare_notebook_trials.py $baseline $candidate $comparison
+.\.venv\Scripts\python.exe tools/replay_notebook_trials.py $source $baseline $candidate $candidateBuild $replays
+~~~
+
+Cold means a new notebook cache and a new process. It does not mean a reboot or flushed filesystem cache. Warm starts a new process, retains model identity checks and requires zero new model requests. The paired replay additionally freezes the exact baseline OCR readings. The driver records durable stage events, model timings, process I/O, memory samples and GPU observations. The wall timer includes process startup, model and source checks, inference or reuse, all notebook generation and publication. The independent evidence comparison after the process exits is outside the timer. Stage durations are inclusive. Concurrent decode and prefill durations must not be added to wall time. Process I/O and page faults are sampled proxies, not physical SSD writes or hard page faults. Checkpoint data are private. Place a file named cancel in a run root to request a cooperative stop.
+
+Two Windows five-page trials per arm showed that repeated image embedding during contents convergence was avoidable. With the matching TeX driver the implementation emits XDV until contents and references converge, then invokes the lossless PDF driver once. The competing builds used the same checker for timing. Source layers can be reused after verifying the source and snapshot digests, generator version, geometry inputs and stored file hashes. A missing or invalid entry is regenerated. Cached output PDFs are never substituted for an export.
+
+| Measurement | Original | Updated |
+| --- | ---: | ---: |
+| Fresh OCR, seconds | 241.24 / 238.38 | 192.09 / 189.03 |
+| Own warm cache, seconds | 78.66 / 78.89 | 25.90 / 25.95 |
+| Identical OCR replay, seconds | 78.66 / 78.89 | 25.77 / 26.32 |
+| Mean cold compilation, seconds | 44.71 | 7.57 |
+| Mean cold regional pass, seconds | 84.61 | 81.21 |
+| Mean cold focused pass, seconds | 25.80 | 20.78 |
+
+The live drafts varied across runs even before optimization. Report the observed 1.26× cold wall ratio as a timing observation only. Both fixed-reading comparisons matched raw transcripts, formula records, coverage, figures and captions, TeX, Markdown, all output page renders at 108 DPI, and the contents of 113 and 112 evidence files respectively. The corresponding median ratio was 3.02×. These are two pairs on one difficult sample. The later UI and reporting changes were checked separately. No general throughput bound or accuracy percentage follows from them.
+
+Model work still dominates cold runs. The candidate's two-slot whole-page pass averaged 49.8 seconds. Further concurrency can alter decoding, consume more memory and complicate retry behavior. Avoid dropping crop passes, reducing resolution, relaxing checks or presenting a cached run as a fresh speedup. More representative independent references are needed before changing recognition behavior. Keep test results and trial logs private.
