@@ -347,21 +347,21 @@
 \NewCommandCopy{\lv@orig@section}{\section}
 \RenewDocumentCommand{\section}{s o m}{%
   \def\lv@mc@name{multicols}%
-  \ifx\@currenvir\lv@mc@name\else\IfBooleanTF{#1}{}{\Needspace{<< theme.section_needspace >>}}\fi
+  \if@nobreak\else\ifx\@currenvir\lv@mc@name\else\IfBooleanTF{#1}{}{\Needspace{<< theme.section_needspace >>}}\fi\fi
   \IfBooleanTF{#1}{\lv@orig@section*{#3}}{\IfNoValueTF{#2}{\lv@orig@section{#3}}{\lv@orig@section[#2]{#3}}}%
 }
 
 \NewCommandCopy{\lv@orig@subsection}{\subsection}
 \RenewDocumentCommand{\subsection}{s o m}{%
   \def\lv@mc@name{multicols}%
-  \ifx\@currenvir\lv@mc@name\else\IfBooleanTF{#1}{}{\Needspace{<< theme.subsection_needspace >>}}\fi
+  \if@nobreak\else\ifx\@currenvir\lv@mc@name\else\IfBooleanTF{#1}{}{\Needspace{<< theme.subsection_needspace >>}}\fi\fi
   \IfBooleanTF{#1}{\lv@orig@subsection*{#3}}{\IfNoValueTF{#2}{\lv@orig@subsection{#3}}{\lv@orig@subsection[#2]{#3}}}%
 }
 
 \NewCommandCopy{\lv@orig@subsubsection}{\subsubsection}
 \RenewDocumentCommand{\subsubsection}{s o m}{%
   \def\lv@mc@name{multicols}%
-  \ifx\@currenvir\lv@mc@name\else\IfBooleanTF{#1}{}{\Needspace{<< theme.subsubsection_needspace >>}}\fi
+  \if@nobreak\else\ifx\@currenvir\lv@mc@name\else\IfBooleanTF{#1}{}{\Needspace{<< theme.subsubsection_needspace >>}}\fi\fi
   \IfBooleanTF{#1}{\lv@orig@subsubsection*{#3}}{\IfNoValueTF{#2}{\lv@orig@subsubsection{#3}}{\lv@orig@subsubsection[#2]{#3}}}%
 }
 

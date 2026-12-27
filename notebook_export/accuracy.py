@@ -93,6 +93,9 @@ def notation_risks(text):
 def repeated_span(text):
     """Report repeated runs without deleting legitimate repeated derivations."""
     blocks = [" ".join(b.split()) for b in re.split(r"\n\s*\n", text) if b.strip()]
+    for i, block in enumerate(blocks[:-2]):
+        if len(block) >= 24 and block == blocks[i+1] == blocks[i+2]:
+            return [i+1, i+2]
     first = {}
     for i in range(len(blocks) - 2):
         triple = tuple(blocks[i:i+3])
@@ -463,9 +466,15 @@ def ambiguous_pair_context(figures, markers, cleaned, snapshot):
 
     hints = []
     for i, (left, right) in enumerate(zip(figures, figures[1:])):
+        between = cleaned[markers[i].source_span[1]:markers[i+1].source_span[0]].strip()
+        # Consecutive drawing descriptions can be separated by short inline
+        # labels. Preserve every intervening line in its original position.
+        labels = (len(figures) == 2 and len(between) <= 200 and
+                  len(re.findall(r"(?m)^\$[^$\n]+\$[ \t]*$", between)) >= 2 and
+                  not re.search(r"(?m)^#|\$\$|<table|^[-*+] |\|", between))
         if (left.page != right.page or left.kind != right.kind
                 or any(m.is_mermaid or m.has_explicit_box for m in markers[i:i+2])
-                or cleaned[markers[i].source_span[1]:markers[i+1].source_span[0]].strip()):
+                or (between and not labels)):
             continue
         pair = (left, right)
         good = [f for f in pair if f.source == "deterministic" and f.asset_type == "png_crop"
@@ -497,6 +506,41 @@ def ambiguous_pair_context(figures, markers, cleaned, snapshot):
     return hints
 
 
+def structure_audit(raw, readings):
+    """Compare explicit labels only, never generate a missing number or title."""
+    def labels(text):
+        found = []
+        fenced = False
+        for line in text.splitlines():
+            if line.lstrip().startswith((chr(96)*3, "~~~")):
+                fenced = not fenced
+                continue
+            if fenced:
+                continue
+            m = re.match(r"^#{1,6}\s+(.+)|^\s*((?:\d+\.)*\d+[.)])\s+", line)
+            if m:
+                found.append(" ".join((m[1] or m[2]).split()))
+        return found
+
+    draft = labels(raw)
+    evidence = []
+    missing = []
+    reordered = False
+    for reading in readings:
+        items = labels(reading["markdown"])
+        evidence.append({"bbox": reading["bbox"], "labels": items})
+        cursor = 0
+        for item in items:
+            if item not in draft:
+                missing.append(item)
+            elif item in draft[cursor:]:
+                cursor = draft.index(item, cursor)+1
+            else:
+                reordered = True
+    return {"draft": draft, "regions": evidence, "region_only": list(dict.fromkeys(missing)),
+            "order_or_count_disputed": reordered, "coverage": "unverified"}
+
+
 def compare_prose(raw, readings):
     """Find unanchored word runs, excluding equations, markup, diagrams and numeric tables."""
     from .localvault_ocria_benchmark import MATH
@@ -522,5 +566,5 @@ def compare_prose(raw, readings):
         return set(zip(*(seq[i:] for i in range(6))))
     draft = words(raw)
     bands = [words(r["markdown"]) for r in readings]
-    return {"region_only": [phrase for b in bands for phrase in missing(b, runs(draft))],
+    return {"region_only": list(dict.fromkeys(phrase for b in bands for phrase in missing(b, runs(draft)))),
             "draft_only": missing(draft, set().union(*(runs(b) for b in bands))) if bands else []}

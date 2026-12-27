@@ -59,6 +59,56 @@ def line_regions(image):
     return sorted(rows, key=lambda v: (v["bbox"][1], v["bbox"][0]))
 
 
+def adaptive_plan(image, protected=()):
+    """Choose review windows only. Never splice text or guess across occupied seams."""
+    rgb = np.asarray(image.convert("RGB"))
+    ink = (ink_mask(image) > 0) | (np.ptp(rgb, axis=2) > 40)
+    h, w = ink.shape
+
+    def runs(mask):
+        return np.flatnonzero(np.diff(np.r_[False, mask, False])).reshape(-1, 2)
+
+    # Local projections tolerate staggered lines across columns.
+    estimates = []
+    for strip in np.array_split(ink, 5, axis=1):
+        bands = runs(strip.any(axis=1))
+        centers = [float((a+b)/2) for a, b in bands if b-a >= 2]
+        if len(centers) >= 8:
+            estimates.append(float(np.median(np.diff(centers))))
+    pitch = float(np.median(estimates)) if estimates else 0
+    plan = dict(pitch_px=pitch, preview=[w, h], boxes=[], reason="sparse or unresolved pitch")
+    if not pitch or h/pitch < 24 or len(estimates) < 2:
+        return plan
+    safe = ink.copy()
+    for x, y, r, b in protected:
+        safe[int(y*h/1000):int(np.ceil(b*h/1000)), int(x*w/1000):int(np.ceil(r*w/1000))] = True
+    # Require an actual empty gutter and substantial ink in both columns.
+    for a, b in runs(~safe.any(axis=0)):
+        if b-a >= max(pitch, w*.045) and .3*w < a < b < .7*w:
+            if min(ink[:, :a].any(axis=1).sum(), ink[:, b:].any(axis=1).sum()) > h*.18:
+                plan.update(reason="columns", boxes=[[0,0,int(1000*b/w),1000],
+                                                     [int(np.ceil(1000*a/w)),0,1000,1000]])
+                return plan
+    # Share only whitespace. A table, trajectory or connected equation must
+    # never be cut just to meet a target number of lines.
+    gaps = [(int(np.ceil(1000*a/h)), int(1000*b/h)) for a, b in runs(~safe.any(axis=1))
+            if b-a >= max(4, pitch*.32) and 0 < a < b < h]
+    count = min(4, int(np.ceil(h/(18*pitch))))
+    seams = []
+    for i in range(1, count):
+        target = 1000*i/count
+        choices = [(a,b) for a,b in gaps if target-350/count < a < b < target+350/count]
+        if choices:
+            seams.append(min(choices, key=lambda pair: abs(sum(pair)/2-target)))
+    plan["reason"] = "no safe seam"
+    if seams:
+        boxes = [[0, start, 1000, end] for start, end in
+                 zip([0]+[a for a,b in seams], [b for a,b in seams]+[1000])]
+        if all(ink[int(a*h/1000):int(b*h/1000)].any() for _,a,_,b in boxes):
+            plan.update(reason="strips", boxes=boxes)
+    return plan
+
+
 def targets(image, limit):
     ranked = sorted((row for row in line_regions(image) if row["candidate"]),
                     key=lambda r: -r["score"])
@@ -101,6 +151,59 @@ def coverage_map(image, raw, figures, readings, bands, native=()):
         row["state"] = tag
     return {"regions": rows, "counts": dict(Counter(row["state"] for row in rows)),
             "meaning": "Candidate ink associations, not transcription accuracy or proof of complete coverage."}
+
+
+def retain_unverified(image, audit, folder, number):
+    """Keep original pixels for isolated side notes, grids and uncovered graphics."""
+    rows = audit["coverage"]["regions"]
+    pending = [(g["bbox"], "graphic") for g in audit["graphic_regions"] if not g["covered_by_crop"]]
+    sample = image.copy()
+    sample.thumbnail((1200, 1200))
+    mask = ink_mask(sample)
+    h, w = mask.shape
+    for row in rows:
+        if row["state"] in ("associated", "figure") or row["pixels"] < 50:
+            continue
+        x,y,r,b = row["bbox"]
+        if (r <= 200 or x >= 800) and r-x >= 22 and b-y >= 12:
+            # The nearest substantial ink must be separated, not just some
+            # distant word on the same line. Reject fragments of a column.
+            neighbors = [p for p in rows if p is not row and p["pixels"] >= 30
+                         and min(b+6, p["bbox"][3]) > max(y-6, p["bbox"][1])]
+            if (any(p["candidate"] for p in neighbors) and
+                    all(max(p["bbox"][0]-r, x-p["bbox"][2]) >= 45 for p in neighbors)):
+                pending.append((row["bbox"], "margin"))
+        elif r-x >= 150 and b-y >= 75:
+            part = mask[int(y*h/1000):int(b*h/1000), int(x*w/1000):int(r*w/1000)]
+            def rules(arr):
+                kernel = np.ones((1, max(2, arr.shape[1]//2)), np.uint8)
+                lines = cv2.morphologyEx(arr, cv2.MORPH_OPEN, kernel).any(axis=1)
+                return int(np.count_nonzero(np.diff(np.r_[False, lines, False])))//2
+            if rules(part) >= 3 and rules(part.T) >= 2:
+                pending.append((row["bbox"], "possible grid"))
+    retained = []
+    for box, kind in sorted(pending, key=lambda item: (item[0][1], item[0][0])):
+        if any(fraction_inside(box, p["bbox"]) >= .95 for p in retained):
+            continue
+        x,y,r,b = box
+        bounds = [max(0,x-6), max(0,y-6), min(1000,r+6), min(1000,b+6)]
+        coords = tuple(round(v*d/1000) for v,d in zip(bounds, image.size*2))
+        if coords[0] >= coords[2] or coords[1] >= coords[3]:
+            continue
+        item = {"kind": kind, "bbox": list(box), "crop_bbox": bounds}
+        # Bound duplicate assets on noisy scans. The complete snapshot always remains.
+        if len(retained) < 12:
+            folder.mkdir(parents=True, exist_ok=True)
+            name = f"unverified-{number}-{len(retained)+1}.png"
+            with image.crop(coords) as crop:
+                crop.save(folder/name)
+                item["asset"] = "evidence/"+name
+                rgb = np.asarray(crop.convert("RGB"))
+                item["colored_pixels"] = int(np.count_nonzero(np.ptp(rgb, axis=2) > 40))
+        retained.append(item)
+    audit["unverified_regions"] = retained
+    if any(p["kind"] != "graphic" for p in retained):
+        audit["issues"].append("Possible side note or grid outside verified crops. Check the original.")
 
 
 def native_lines(page):

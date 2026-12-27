@@ -96,6 +96,7 @@ class ResolvedFigure:
     context_rel: Optional[str] = None
     display_caption: Optional[str] = None
     caption_label: Optional[str] = None
+    appendix_caption: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)

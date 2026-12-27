@@ -49,7 +49,12 @@ def clean(raw, titles, *, base_level=1):
 
     def key(value):
         value = re.sub(r"<[^>]*>", "", value).casefold()
-        return re.sub(r"[\W_]+", "", re.sub(r"\b(?:of|for)\b", "", value))
+        if value.startswith("**") and value.endswith("**") and "$" not in value:
+            value = re.sub(r"(?<!\w)\*([^*]+)\*(?!\w)", r"\1", value[2:-2])
+        # Punctuation, signs and small words can distinguish mathematical titles.
+        if re.fullmatch(r"[\w ]+:", value):
+            value = value[:-1]
+        return " ".join(value.split())
 
     known = {key(t) for t in titles}
     target_base = max(1, min(6, int(base_level)))
@@ -70,7 +75,8 @@ def clean(raw, titles, *, base_level=1):
         if not m:
             continue
         heading_text = re.sub(r"</?u>", "", m[2]).strip()
-        if key(heading_text) in known:
+        if key(heading_text) and key(heading_text) in known:
+            known.remove(key(heading_text))
             parsed_headings[idx] = None
         else:
             lvl = len(m[1])
@@ -201,6 +207,11 @@ def _figure_tex_block(marker, fig, width_fraction=None) -> str:
     if fig.link_only and not marker.is_mermaid:
         return rf"\par\hyperlink{{appendix-p{fig.page}}}{{Check diagram on original page {fig.page}}}\par"
     caption = "" if fig.caption_label else notebook_caption_tex(fig.display_caption or fig.caption)
+    if fig.appendix_caption:
+        link = rf"\hyperlink{{appendix-p{fig.page}}}{{Check original diagram (Source p.~{fig.page})}}"
+        return (r"\par\noindent\begin{minipage}{\linewidth}\centering " + link
+                + (r"\captionof{figure}{Unverified description: " + caption + "}" if caption else "")
+                + r"\end{minipage}\par")
     uncertain_flag = "1" if fig.uncertain else "0"
     lv_fig = rf"\lvfigure{{{asset_rel}}}{{{caption}}}{{{fig.page}}}{{{uncertain_flag}}}"
     if width_fraction is not None:
@@ -376,6 +387,11 @@ def convert(markdown, warnings, *, figure_markers=None, resolved_figures=None, f
     def math_span(match):
         display = match[1] is not None
         value = (match[1] or match[2]).strip()
+        # Repair only a complete, redundant display wrapper. Keep its inner
+        # expression subject to exactly the same allowlist as direct input.
+        if display and value.startswith(r"\[") and value.endswith(r"\]") and not re.search(
+                r"\\[\[\]]", value[2:-2]):
+            value = value[2:-2].strip()
         safe = latex("math", value)
         if not safe:
             repaired = _sanitize_math_block(value, display=False)

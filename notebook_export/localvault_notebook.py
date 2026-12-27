@@ -954,6 +954,16 @@ def build_sources(
                                         and checks.shallow_crop(figure.bbox))
                     if not marker.is_mermaid and (figure.asset_type == "full_page_fallback" or possible_heading):
                         figure.link_only = True
+            elif (doc is not None and not resolved_theme.native_defaults and not template_path
+                  and resolved_theme.figure_sizing == "proportional" and not has_edit):
+                # A reduced duplicate of the entire page is not a localized diagram.
+                for marker, figure in zip(markers, resolved_figs):
+                    if figure.asset_type == "full_page_fallback" and not marker.is_mermaid:
+                        figure.appendix_caption = True
+                if (len(markers) == len(resolved_figs) == 2 and any(f.appendix_caption for f in resolved_figs)
+                        and not entry.get("digital") and not ambiguous):
+                    source_image = _save_deduplicated_source_page(folder/"assets", n, doc=doc)
+                    ambiguous = checks.ambiguous_pair_context(resolved_figs, markers, cleaned_md, source_image)
             assets = [dict(f.to_dict(), width_fraction=figure_widths.get(f.figure_id)) for f in resolved_figs]
             if figure_report is not None and assets:
                 figure_report[str(n)] = assets
@@ -971,6 +981,8 @@ def build_sources(
                             placement_source[n-1], reference, candidates, folder/"evidence", n,
                             config.NOTEBOOK_OUTPUT/".localvault_cache", source_hash, snapshot)
                     audit["coverage"] = evidence.coverage_map(reference, raw, assets, details, readings, native)
+                    if accuracy != "fast":
+                        evidence.retain_unverified(reference, audit, folder/"evidence", n)
             elif doc is not None:
                 with closing(doc[n-1]) as pdfpage, evidence.crop_page(
                         pdfpage, [0,0,1000,1000], limit=1_440_000, dpi=150) as reference:
@@ -979,6 +991,10 @@ def build_sources(
                 audit["detail_comparison"] = checks.compare_readings(raw, details)
                 if audit["detail_comparison"]["region_only"]:
                     audit["issues"].append("A focused crop contains a different expression. Compare the original.")
+            structure = checks.structure_audit(raw, readings)
+            audit["structure"] = structure
+            if structure["region_only"] or structure["order_or_count_disputed"]:
+                audit["issues"].append("Heading or item numbering differs in a regional reading. Check order and omissions.")
             audit["prose"] = checks.compare_prose(raw, readings)
             if audit["prose"]["region_only"]:
                 audit["issues"].append("Regional reading contains prose missing or changed in the draft.")
@@ -997,17 +1013,22 @@ def build_sources(
             entry["inspection"] = audit
             if action in ("accept", "edit"):
                 audit["reviewed_equations"] = checks.compare_reference(original, raw)
-            if "region_readings" in entry and len(readings) < 2:
-                audit["issues"].append("Regional check incomplete.")
+            expected = entry.get("region_plan", {}).get("boxes")
+            if expected is not None:
+                complete = [r["bbox"] for r in readings] == expected
+            else:
+                complete = len(readings) == 2
             audit["regional_status"] = ("not requested" if "region_readings" not in entry
-                                        else "complete" if len(readings) == 2 else "incomplete")
+                                        else "skipped" if expected == [] else "complete" if complete else "incomplete")
+            if audit["regional_status"] == "incomplete":
+                audit["issues"].append("Regional check incomplete.")
             if action:
                 audit["decision"] = decision
             if action == "edit":
                 from .localvault_ocria_benchmark import rows_from_markdown
                 audit["corrected_rows"] = rows_from_markdown(raw)
             # A whole-page provider sentinel is metadata, not text to typeset.
-            no_content = not entry.get("digital") and cleaned_md.strip() == "NO_CONTENT_HERE"
+            no_content = not entry.get("digital") and renderer.clean(raw, ()).strip() in ("", "NO_CONTENT_HERE")
             if no_content:
                 audit["issues"].append("OCR reported no content. Confirm the original is blank.")
             # Only explicit human review can release a suspect table or repeated passage.
@@ -1077,6 +1098,18 @@ def build_sources(
             if "chapter" not in active and "section" not in active:
                 for cmd in ("section", "subsection", "subsubsection"):
                     page_tex = page_tex.replace(f"\\{cmd}{{", f"\\{cmd}*{{")
+            if (not resolved_theme.native_defaults and not template_path and resolved_theme.columns == 1
+                    and len(body_tex) == before_marker + 2 and not heading_emitted):
+                # A leading heading's own Needspace can strand the preceding source
+                # marker. Reserve once before it, preserving the heading no-break.
+                lead = re.match(r"\\Needspace\{\d+\\baselineskip\}\s*(?=\\(?:sub)*section\*?\{)", page_tex)
+                if lead:
+                    page_tex = page_tex[lead.end():]
+                    if re.match(r"[^\n]+\n\s*\\lvfigure(?:width)?\{", page_tex):
+                        height = resolved_theme.figure_max_height
+                        body_tex[before_marker] = rf"\Needspace{{\dimexpr{height}+8\baselineskip\relax}}"
+                    else:
+                        body_tex[before_marker] = r"\Needspace{8\baselineskip}"
             body_md.append(page_md)
             body_tex.extend([f"% OCRIA START {n}", page_tex, f"% OCRIA END {n}"])
             continue
@@ -1548,6 +1581,7 @@ def build(
     units_file=None,
     independent=False,
     retry_region=None,
+    adaptive_regions=False,
     plan=False,
 ):
     config.check_cancelled()
@@ -1566,6 +1600,8 @@ def build(
         raise ValueError("Choose thorough or fidelity-first for engineering units.")
     if accuracy not in checks.MODES:
         raise ValueError("Unknown notebook accuracy mode.")
+    if adaptive_regions and (accuracy != "thorough" or engine != "ocria" or from_cache or from_trial or render_only):
+        raise ValueError("Adaptive review requires live OCRia with --accuracy thorough.")
     if (independent or retry_region) and (accuracy == "fast" or engine != "ocria" or from_cache or from_trial or render_only):
         raise ValueError("Independent and crop readings require live OCRia in thorough or fidelity-first mode.")
     if retry_region:
@@ -1709,6 +1745,12 @@ def build(
             if page_spec:
                 numbers = sorted(select_page_numbers(numbers, page_spec))
             outline = source_outline(doc, numbers, source.stem)
+            if adaptive_regions:
+                for n in numbers:
+                    config.check_cancelled()
+                    with closing(doc[n-1]) as page:
+                        regions = ocria.plan_regions(page)
+                    print(console.info(f"Page {n}: {regions['reason']}, review boxes {regions['boxes']}"))
             print(
                 console.info(
                     f"Plan only: {effective_engine}, {len(numbers)} pages, "
@@ -1737,7 +1779,8 @@ def build(
                 if accuracy != "fast":
                     with ExitStack() as regional:
                         endpoint = ocria.regional_readings(doc, pages, cache, spec,
-                                                          all_pages=accuracy == "fidelity-first", owner=regional)
+                                                          all_pages=accuracy == "fidelity-first",
+                                                          owner=regional, adaptive=adaptive_regions)
                         if not endpoint or verifier:
                             regional.close()
                             endpoint = None
@@ -1790,6 +1833,8 @@ def main():
     parser.add_argument("--engine", choices=("auto", "ocria", "digital"), default="auto")
     parser.add_argument("--accuracy", choices=checks.MODES, default="fast",
                         help="Thorough adds comparisons. Fidelity-first shows originals until reviewed.")
+    parser.add_argument("--adaptive-regions", action="store_true",
+                        help="Thorough OCRia only. Review dense pages at safe seams instead of fixed halves.")
     parser.add_argument("--independent", action="store_true", help="Use an additional configured local vision model")
     parser.add_argument("--retry-region", type=float, nargs=4, metavar=("LEFT","TOP","RIGHT","BOTTOM"),
                         help="Read a selected displayed crop on one page (0..1000)")
@@ -1836,7 +1881,7 @@ def main():
     if args.from_trial and args.engine not in ("auto", "ocria"):
         parser.error("--from-trial requires --engine ocria or auto")
     offline = bool(args.from_cache or args.from_trial or args.render_only)
-    if args.ocria_slots is not None or args.ocria_mtp is not None:
+    if args.adaptive_regions or args.ocria_slots is not None or args.ocria_mtp is not None:
         if offline or args.engine == "digital":
             parser.error("OCRia inference options require a live OCRia source PDF")
         if args.engine == "auto":
@@ -1898,6 +1943,7 @@ def main():
             units_file=args.units_file,
             independent=args.independent,
             retry_region=args.retry_region,
+            adaptive_regions=args.adaptive_regions,
         )
     except KeyboardInterrupt:
         parser.exit(130, "Interrupted. Rerun to resume from cached pages.\n")

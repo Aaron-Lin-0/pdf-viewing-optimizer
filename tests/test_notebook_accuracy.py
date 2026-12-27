@@ -33,6 +33,107 @@ class AccuracyTests(unittest.TestCase):
             image.save(self.source)
         self.sha = compute_content_hash(self.source)
 
+    def test_adaptive_geometry_and_safe_abstention(self):
+        from notebook_export.source_evidence import adaptive_plan
+        with Image.new("RGB", (800, 1200), "white") as image:
+            draw = ImageDraw.Draw(image)
+            self.assertFalse(adaptive_plan(image)["boxes"])
+            for y in range(30, 1170, 25):
+                for x in (40, 460):
+                    draw.rectangle((x,y,x+290,y+10), fill="black")
+            columns = adaptive_plan(image)
+            self.assertEqual(columns["reason"], "columns")
+            self.assertEqual(len(columns["boxes"]), 2)
+            draw.line((400, 0, 400, 1199), fill="orange", width=3)
+            self.assertFalse(adaptive_plan(image, [(0,0,1000,1000)])["boxes"])
+            draw.rectangle((330,0,460,1199), fill="white")
+            for y in range(30,1170,25):
+                draw.rectangle((300,y,490,y+10), fill="black")
+            plan = adaptive_plan(image, [(0,260,1000,400)])
+            self.assertEqual(plan["reason"], "strips")
+            for first, second in zip(plan["boxes"], plan["boxes"][1:]):
+                self.assertGreater(first[3], second[1])
+                self.assertFalse(260 <= first[3] <= 400)
+                self.assertEqual(image.getpixel((90, round(first[3]*1.2)-1)), (255,255,255))
+
+    def test_adaptive_partial_cache_keeps_source_order_and_draft(self):
+        from notebook_export import source_evidence
+        boxes = [[0,0,1000,350],[0,330,1000,690],[0,670,1000,1000]]
+        prompt = self.root/"prompt"
+        prompt.write_text("test")
+        page = dict(raw_markdown="Plain draft", warnings=[])
+        def fake(session, url, image, prompt, folder):
+            (folder/"raw.md").write_text("$$x=-3$$")
+        with pdfium.PdfDocument(self.source) as doc, patch.object(config,"OCRIA_PROMPT",prompt), \
+                patch.object(ocr,"wait_for_idle"), patch.object(ocr,"server",return_value=nullcontext("local")), \
+                patch.object(ocr,"transcribe",side_effect=fake) as infer, \
+                patch.object(source_evidence,"adaptive_plan",return_value={"boxes":boxes}):
+            spec = ocr.notebook_profile(ocr.ocria_spec(),1)
+            ocr.regional_readings(doc,{1:page},self.root,spec,adaptive=True)
+            sig = page["region_readings"][0]["signature"]
+            (self.root/"regions"/sig/"reading.json").unlink()
+            ocr.regional_readings(doc,{1:page},self.root,spec,adaptive=True)
+            self.assertEqual(infer.call_count,4)
+            self.assertEqual([r["bbox"] for r in page["region_readings"]],boxes)
+            self.assertEqual(page["raw_markdown"],"Plain draft")
+            self.assertEqual(len(accuracy.compare_readings("",page["region_readings"])["region_only"]),1)
+
+    def test_margin_grid_and_uncovered_image_are_evidence_only(self):
+        from notebook_export import source_evidence as ev
+        with Image.new("RGB",(1000,1000),"white") as image:
+            draw = ImageDraw.Draw(image)
+            draw.rectangle((50,120,110,155),fill="red")
+            draw.rectangle((300,120,750,145),fill="black")
+            for y in [300,355,410]:
+                draw.line((250,y,750,y),fill="black",width=3)
+            for x in [250,500,750]:
+                draw.line((x,300,x,410),fill="black",width=3)
+            audit = dict(coverage=ev.coverage_map(image,"",[],[],[]), issues=[],
+                         graphic_regions=[dict(bbox=[200,600,700,800],covered_by_crop=False)])
+            ev.retain_unverified(image,audit,self.root/"evidence",1)
+            items = audit["unverified_regions"]
+            self.assertEqual([r["kind"] for r in items],["margin","possible grid","graphic"])
+            self.assertGreater(items[0]["colored_pixels"],0)
+            self.assertTrue(all((self.root/r["asset"]).is_file() for r in items))
+            self.assertTrue(audit["issues"])
+            draw.rectangle((143,120,180,145),fill="black")
+            audit = dict(coverage=ev.coverage_map(image,"",[],[],[]), issues=[], graphic_regions=[])
+            ev.retain_unverified(image,audit,self.root/"nearby",1)
+            self.assertNotIn("margin", [p["kind"] for p in audit["unverified_regions"]])
+
+    def test_structure_and_repeat_gates(self):
+        from notebook_export import localvault_ocria_render as renderer
+        reading = dict(bbox=[0,0,1000,600],markdown="# 2. B\n# 1. A\n3) text")
+        audit = accuracy.structure_audit("# 1. A\n# 2. B",[reading,reading])
+        self.assertEqual(audit["region_only"],["3)"])
+        self.assertTrue(audit["order_or_count_disputed"])
+        self.assertEqual(renderer.clean("# **2.1 Work**", ["2.1 Work"]), "")
+        self.assertEqual(renderer.clean("# Motion:", ["Motion"]), "")
+        self.assertIn("A-B",renderer.clean("# A-B",["A+B"]))
+        self.assertTrue(accuracy.repeated_span("\n\n".join(["Repeated identical paragraph"]*3)))
+        pages = {1: dict(page=1, warnings=[], raw_markdown="   ")}
+        with pdfium.PdfDocument(self.source) as doc:
+            self.assertIn("source-p1.png",nb.build_sources(self.root,"Notes",pages,{},doc))
+
+    @unittest.skipUnless(shutil.which("pandoc"), "Pandoc required")
+    def test_nested_display_delimiters(self):
+        from notebook_export import localvault_ocria_render as renderer
+        self.assertIn(r"\formula{x=-2}",renderer.convert(r"$$\[x=-2\]$$",[]))
+        self.assertNotIn(r"\input{bad}",renderer.convert(r"$$\[\input{bad}\]$$",[]))
+
+    def test_appendix_caption_retains_source_link_and_description(self):
+        from notebook_export.localvault_figures import ResolvedFigure, extract_figure_markers
+        from notebook_export.localvault_ocria_render import _figure_tex_block
+        marker, = extract_figure_markers("![drawing: original label]", 3)
+        fig = ResolvedFigure("p3-f1",3,"original label","drawing",None,
+                             "assets/source-p3.png","full_page_fallback",0,True)
+        self.assertIn("assets/source-p3.png", _figure_tex_block(marker,fig))
+        fig.appendix_caption = True
+        tex = _figure_tex_block(marker,fig)
+        self.assertIn("appendix-p3",tex)
+        self.assertIn("Unverified description: original label",tex)
+        self.assertNotIn("assets/source-p3.png",tex)
+
     def test_repetition_math_and_unconfirmed_table(self):
         run = "\n\n".join(["$$a_1 + b_1 = c_1$$", "$$a_2 + b_2 = c_2$$", "$$a_3 + b_3 = c_3$$"])
         self.assertIsNone(accuracy.repeated_span(run))
@@ -289,6 +390,11 @@ class AccuracyTests(unittest.TestCase):
         for kind in ("manual","digital"):
             self.assertFalse(test_pair(replace(left, source=kind)," "))
         self.assertFalse(test_pair(left," intervening note "))
+        labeled = replace(left, page=3, figure_id="p3-f1")
+        labeled_other = replace(other, page=3, figure_id="p3-f2")
+        text = "![drawing: first]\n$x=2$\n\n$y=3$\n![drawing: second]"
+        hints = accuracy.ambiguous_pair_context([labeled,labeled_other], extract_figure_markers(text,3),text,snapshot)
+        self.assertTrue(hints and labeled.context_rel)
         result, = test_pair(left," ")
         self.assertTrue(left.link_only)
         self.assertEqual(result["figures"], ["p2-f1","p2-f2"])

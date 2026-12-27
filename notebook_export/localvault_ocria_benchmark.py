@@ -539,28 +539,47 @@ def extract_pages(source, doc, numbers, cache, spec):
     return result
 
 
-def regional_readings(doc, pages, cache, spec, *, all_pages=False, owner=None):
+def plan_regions(page):
+    """Use the same geometry in plan-only output and live review."""
+    from .source_evidence import adaptive_plan, crop_page
+    from .localvault_figures import _detect_graphic_candidates_raster
+    with crop_page(page, (0,0,1000,1000), limit=1_440_000, dpi=150) as preview:
+        graphics = _detect_graphic_candidates_raster(preview)
+        return adaptive_plan(preview, [g["bbox"] for g in graphics])
+
+
+def regional_readings(doc, pages, cache, spec, *, all_pages=False, owner=None, adaptive=False):
     """Read overlapping bands independently, without modifying first-pass checkpoints."""
     from .accuracy import equations, fingerprint, numeric_table, repeated_span
     from .localvault_figures import extract_figure_markers
 
+    from .source_evidence import crop_page
     pending = []
     for number, entry in pages.items():
         raw = entry["raw_markdown"]
-        if entry.get("incomplete") or not (all_pages or equations(raw) or numeric_table(raw)
+        if entry.get("incomplete") or not (adaptive or all_pages or equations(raw) or numeric_table(raw)
                                            or repeated_span(raw) or extract_figure_markers(raw, number)):
             continue
+        config.check_cancelled()
+        entry.pop("region_plan", None)
         entry["region_readings"] = []
         with closing(doc[number-1]) as page:
             w, h = page.get_size()
-        for side in (0, 1):
-            bounds = (0, 420*side, 1000, 580+420*side) if h >= w else (420*side, 0, 580+420*side, 1000)
-            signature = profile_hash({"version": 1, "spec": spec, "page": number, "bbox": bounds,
+            if adaptive:
+                plan = plan_regions(page)
+                entry["region_plan"] = plan
+                boxes = plan["boxes"]
+            else:
+                boxes = [(0, 420*i, 1000, 580+420*i) if h >= w else
+                         (420*i, 0, 580+420*i, 1000) for i in (0, 1)]
+        for bounds in boxes:
+            signature = profile_hash({"version": 2 if adaptive else 1, "spec": spec, "page": number, "bbox": bounds,
                                       "raw": fingerprint(raw)})
             folder = cache / "regions" / signature
             record = safe_load_json_cache(folder / "reading.json", "regional OCR")
             if (isinstance(record, dict) and record.get("signature") == signature
                     and isinstance(record.get("markdown"), str) and record["markdown"].strip()
+                    and record["markdown"].strip() != "NO_CONTENT_HERE"
                     and record.get("sha256") == fingerprint(record["markdown"])):
                 entry["region_readings"].append(dict(record, bbox=list(bounds)))
             else:
@@ -589,6 +608,8 @@ def regional_readings(doc, pages, cache, spec, *, all_pages=False, owner=None):
                         with page_progress(n):
                             transcribe(session, url, image, prompt, folder)
                         text = (folder / "raw.md").read_text(encoding="utf-8")
+                        if not text.strip() or text.strip() == "NO_CONTENT_HERE":
+                            raise ValueError("No regional transcription returned.")
                         record = dict(markdown=text, bbox=list(box), signature=signature, sha256=fingerprint(text))
                         atomic_write_json(folder / "reading.json", record)
                         pages[n]["region_readings"].append(record)
@@ -601,12 +622,15 @@ def regional_readings(doc, pages, cache, spec, *, all_pages=False, owner=None):
                     config.check_cancelled()
                     folder.mkdir(parents=True, exist_ok=True)
                     with closing(doc[n-1]) as page:
-                        w, h = page.get_size()
-                        x, y, r, b = box
-                        scale = min(300/72, (4_100_000/(w*h*.58))**.5)
-                        crop = (x*w/1000, (1000-b)*h/1000, (1000-r)*w/1000, y*h/1000)
-                        with closing(page.render(scale=scale, crop=crop, draw_annots=True)) as bitmap:
-                            image = bitmap.to_pil().convert("RGB")
+                        if adaptive:
+                            image = crop_page(page, box, dpi=300)
+                        else:
+                            w, h = page.get_size()
+                            x, y, r, b = box
+                            scale = min(300/72, (4_100_000/(w*h*.58))**.5)
+                            crop = (x*w/1000, (1000-b)*h/1000, (1000-r)*w/1000, y*h/1000)
+                            with closing(page.render(scale=scale, crop=crop, draw_annots=True)) as bitmap:
+                                image = bitmap.to_pil().convert("RGB")
                     try:
                         if last is not None:
                             last.result()
@@ -618,8 +642,12 @@ def regional_readings(doc, pages, cache, spec, *, all_pages=False, owner=None):
                 last.result()
     except (OCRiaServerStartupError, RuntimeError, requests.RequestException) as exc:
         print(console.warn(f"Regional comparison unavailable: {exc}"), flush=True)
+    complete = True
     for number in {task[0] for task in pending}:
-        if len(pages[number]["region_readings"]) != 2:
+        entry = pages[number]
+        entry["region_readings"].sort(key=lambda item: item["bbox"][1::-1])
+        if len(entry["region_readings"]) != len(entry.get("region_plan", {}).get("boxes", [0, 1])):
+            complete = False
             pages[number]["warnings"].append("Incomplete regional comparison. Check original page.")
-    if owner is not None and all(len(pages[t[0]]["region_readings"]) == 2 for t in pending):
+    if owner is not None and complete:
         return url

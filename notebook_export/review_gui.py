@@ -214,6 +214,12 @@ def show_review(parent, folder, on_save, on_retry=None):
         if audit.get("coverage"):
             checks.append("Coverage: green associated, blue crop, yellow uncertain, red unmapped, gray background. "
                           "Regions are approximate. "+json.dumps(audit["coverage"]["counts"]))
+        if "region_plan" in page:
+            checks.append(f"Adaptive regions ({audit.get('regional_status')}): {page['region_plan']['reason']}")
+        for label in audit.get("structure", {}).get("region_only", []):
+            checks.append(f"Regional heading or number missing from draft: {label}")
+        for item in audit.get("unverified_regions", []):
+            checks.append(f"Check {item['kind']} at {item['bbox']} — {item.get('asset', 'see original')}")
         for key, phrases in audit.get("prose", {}).items():
             if phrases:
                 checks.extend([key.replace("_"," ")+" prose:", *phrases])

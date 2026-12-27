@@ -49,6 +49,8 @@ def assess(session, url, image, draft):
 
 def disputed(page):
     draft, bands = page["raw_markdown"], page.get("region_readings", [])
+    if "region_plan" in page and not bands:
+        return bool(math_checks(draft))
     comparison = compare_readings(draft, bands)
     return bool(math_checks(draft) or comparison["full_only"] or comparison["region_only"]
                 or compare_prose(draft, bands)["region_only"])
