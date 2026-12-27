@@ -321,6 +321,7 @@ class AccuracyTests(unittest.TestCase):
         second = replace(first, figure_id="p1-f2", bbox=(10,790,250,910), caption="right")
         boxes = [(60,160,510,560), (585,190,930,500)]
         candidates = [{"kind":"embedded image","bbox":b} for b in boxes]*2
+        candidates.append({"bbox":(20, 30, 440, 420), "score":.8})  # raster detector, no kind
         figs = [first, second]
         self.assertEqual(accuracy.paired_placements(figs, markers, candidates), boxes)
         for changed in (replace(first, source="manual"), replace(first, asset_type="pdf_clip")):

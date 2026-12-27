@@ -249,7 +249,7 @@ def paired_placements(figures, markers, candidates):
         return []
     # Ignore thin annotation rules and small decorations. The two image
     # placements must be comparable in size and share a display row.
-    large = sorted({tuple(c["bbox"]) for c in candidates if c["kind"] == "embedded image"
+    large = sorted({tuple(c["bbox"]) for c in candidates if c.get("kind") == "embedded image"
                     and c["bbox"][2]-c["bbox"][0] >= 100 and c["bbox"][3]-c["bbox"][1] >= 100})
     if len(large) != 2:
         return []
