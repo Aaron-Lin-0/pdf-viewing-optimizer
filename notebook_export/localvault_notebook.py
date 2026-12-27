@@ -19,9 +19,9 @@ import pypdfium2 as pdfium
 
 from . import config, accuracy as checks
 from . import localvault_console as console
-from .localvault_converter import extract_notebook_pages
+from .localvault_converter import extract_notebook_pages as extract_notebook_pages
 from .localvault_latex import clean_pua_and_control, escape_latex_text, notebook_caption_tex, select_page_numbers
-from .localvault_notebook_vision import NotebookClient, latex, render, validated_boxes
+from .localvault_notebook_vision import NotebookClient as NotebookClient, latex, render, validated_boxes
 from .localvault_utils import (
     acquire_run_lock,
     atomic_write_json,
@@ -231,7 +231,18 @@ def _load_review_bundle(folder: Path, *, extra_image_dirs: Optional[list[Path]] 
         n = int(k)
         entry = dict(val)
         entry.setdefault("page", n)
-        entry["warnings"] = list(entry.get("warnings", []))
+        # Re-evaluate renderer diagnostics on every new build. Preserve the old
+        # evidence separately so a corrected fallback is not reported as current.
+        previous = list(entry.get("previous_render_warnings", []))
+        current = []
+        for warning in entry.get("warnings", []):
+            if str(warning).startswith(("Unsupported math: ", "Using escaped transcription: ")):
+                previous.append(warning)
+            else:
+                current.append(warning)
+        entry["warnings"] = current
+        if previous:
+            entry["previous_render_warnings"] = list(dict.fromkeys(previous))
         if "raw_markdown" not in entry:
             for candidate in (
                 folder / f"source-{n}.md",
@@ -904,9 +915,34 @@ def build_sources(
                     if fw not in entry["warnings"]:
                         entry["warnings"].append(fw)
             candidates = checks.image_candidates(placement_source, n, snapshot) if snapshot and accuracy != "fast" else []
-            expanded = checks.expand_embedded_crops(resolved_figs, candidates, snapshot) if candidates else []
-            joined = checks.preserve_intervening_ink(resolved_figs, markers, cleaned_md, snapshot) if (
-                accuracy != "fast" and snapshot and len(markers) == len(resolved_figs)) else []
+            has_edit = any(f.figure_id in (figure_overrides or {}) for f in resolved_figs)
+            if (accuracy == "fast" and placement_source is not None and len(resolved_figs) == 2
+                    and not has_edit and not entry.get("digital") and figure_mode in ("auto", "deterministic")):
+                candidates = list(checks.embedded_regions(placement_source, n))
+            placements = (checks.paired_placements(resolved_figs, markers, candidates)
+                          if candidates and not has_edit and not entry.get("digital")
+                          and figure_mode in ("auto", "deterministic") else [])
+            expanded, joined, ambiguous = [], [], []
+            if placements:
+                snapshot = _save_deduplicated_source_page(folder/"assets", n, doc=doc)
+                expanded = checks.retain_placements(resolved_figs, placements, snapshot)
+                context = checks.shared_placement_band(resolved_figs, snapshot)
+                ambiguous = [{"figures":[f.figure_id for f in resolved_figs],
+                              **(context or {"context": "assets/"+snapshot.name})}]
+            elif snapshot and accuracy != "fast":
+                expanded = checks.expand_embedded_crops(resolved_figs, candidates, snapshot)
+                if len(markers) == len(resolved_figs):
+                    joined = checks.preserve_intervening_ink(resolved_figs, markers, cleaned_md, snapshot)
+                    if not has_edit:
+                        ambiguous = checks.ambiguous_pair_context(resolved_figs, markers, cleaned_md, snapshot)
+            caption_checks = []
+            for marker, fig in zip(markers, resolved_figs):
+                label = checks.source_caption(cleaned_md, marker)
+                if label and not has_edit and not marker.is_mermaid and not entry.get("digital"):
+                    fig.caption_label = label
+                    fig.display_caption = "Source diagram. See the accompanying caption below."
+                    caption_checks.append(f"{fig.figure_id}: check the diagram against {label}. "
+                                          "The generated description was withheld in favor of the numbered caption.")
             width_for = getattr(resolved_theme, "figure_width_fraction", None)
             if width_for:
                 figure_widths = {f.figure_id: width_for(f.figure_id, f.bbox, uncertain=f.uncertain or f.asset_type == "full_page_fallback")
@@ -950,6 +986,12 @@ def build_sources(
             for item in joined:
                 audit["issues"].append(f"Check writing between diagrams near {item['figure_id']}. "
                                        "Source ink retained, transcription unconfirmed.")
+            if ambiguous:
+                audit["ambiguous_pairs"] = ambiguous
+                for pair in ambiguous:
+                    audit["issues"].append("Uncertain diagram and caption pairing for "
+                                           + ", ".join(pair["figures"]) + ". Check both against the original.")
+            audit["issues"].extend(caption_checks)
             audit["expanded_crops"] = expanded + joined
             entry["inspection"] = audit
             if action in ("accept", "edit"):
@@ -963,9 +1005,13 @@ def build_sources(
             if action == "edit":
                 from .localvault_ocria_benchmark import rows_from_markdown
                 audit["corrected_rows"] = rows_from_markdown(raw)
+            # A whole-page provider sentinel is metadata, not text to typeset.
+            no_content = not entry.get("digital") and cleaned_md.strip() == "NO_CONTENT_HERE"
+            if no_content:
+                audit["issues"].append("OCR reported no content. Confirm the original is blank.")
             # Only explicit human review can release a suspect table or repeated passage.
-            hold = action == "original" or (action not in ("accept", "edit") and (
-                accuracy == "fidelity-first" or audit["numeric_table"] or audit["repeated_blocks"]))
+            hold = no_content or action == "original" or (action not in ("accept", "edit") and (
+                accuracy == "fidelity-first" or audit["numeric_table"] or audit["chart_table"] or audit["repeated_blocks"]))
             if hold and snapshot is None and (doc is not None or (page_images and n in page_images)):
                 snapshot = _save_deduplicated_source_page(
                     folder / "assets", n, doc=doc, page_images=None if doc is not None else page_images)
@@ -982,6 +1028,8 @@ def build_sources(
                 ])
                 body_md.append(f"![Original page {n}](assets/source-p{n}.png)")
                 continue
+            if not snapshot and doc is not None and (audit["notation_risks"] or caption_checks):
+                snapshot = _save_deduplicated_source_page(folder / "assets", n, doc=doc)
             if snapshot and n not in appendix_pages:
                 appendix_pages.append(n)
                 body_tex.append(rf"\hyperlink{{appendix-p{n}}}{{Compare original page {n}}}\par")
@@ -1242,7 +1290,7 @@ def check_source_pdf(path):
 def review_flags(pages, figures, tex):
     """Compare transcription representations. These hints cannot establish OCR accuracy."""
     from .localvault_figures import extract_figure_markers
-    from .localvault_ocria_benchmark import MATH
+    from .localvault_ocria_benchmark import MATH, rows_from_markdown
 
     flags = {}
     seen = {}
@@ -1256,7 +1304,8 @@ def review_flags(pages, figures, tex):
         if not raw.strip() and not any(row.get("value", "").strip() for row in rows):
             issues.append("No transcription. Check for omitted content.")
         if "raw_markdown" in entry:
-            math = [m[1] or m[2] for m in MATH.finditer(raw)]
+            # Use the block parser's handling of caption labels such as ($A$).
+            math = [row["value"] for row in rows_from_markdown(raw) if row["kind"] == "math"]
             recorded = [r["value"] for r in rows if r.get("kind") == "math"]
             remainder = MATH.sub(" ", raw)
             if re.search(r"(?<!\\)\$", remainder) or any(
@@ -1336,7 +1385,7 @@ def _stage_compile_and_publish(
         if accuracy != "fast" and any("raw_markdown" not in p for p in pages.values()):
             raise ValueError("Advanced review requires Markdown pages. Use fast for legacy structured caches.")
         placement_source = None
-        if accuracy != "fast" and source_check:
+        if source_check and (accuracy != "fast" or any(p.get("raw_markdown", "").count("![") >= 2 for p in pages.values())):
             import pymupdf
             placement_source = readers.enter_context(pymupdf.open(source_check[0]))
         tex = build_sources(

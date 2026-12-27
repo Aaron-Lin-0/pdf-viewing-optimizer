@@ -17,7 +17,7 @@ These settings apply only to study notebooks. No handwriting database or trainin
 
 | Accuracy | What the exported notebook contains | Extra inference |
 | --- | --- | --- |
-| **fast** (default) | A draft with basic checks. Suspected repeated passages and OCR numeric tables trigger the original page until explicitly reviewed. | None beyond normal extraction |
+| **fast** (default) | A draft with basic checks. Suspected repeated passages, numeric OCR tables and tables adjacent to chart descriptions or figure captions trigger the original page until explicitly reviewed. | None beyond normal extraction |
 | **thorough** | Also checks graphic regions, includes original pages for comparison and reports equation disagreements. | Live OCRia rereads pages containing recognized display math, inline equalities, figure markers, numeric tables or repeated passages. |
 | **fidelity-first** | Shows a source snapshot for **every undecided page**. Only accepted or corrected pages are typeset. | Live OCRia rereads every complete page. |
 
@@ -46,6 +46,14 @@ In live OCRia mode the second pass uses the same local OCRia model, in one slot 
 - Fast checks broken delimiters, selected missing operands, incomplete expressions and simple integer arithmetic. Advanced modes also perform the [engineering checks](#engineering-checks) below. A flagged source mistake is left intact.
 - Graphic coverage compares raster candidates and embedded image placements with proposed figure rectangles. Text, grids and page decorations can trigger false positives. A partial automatic raster crop can expand to include a single enclosing image and nearby strokes. For consecutive same-row raster diagrams it also checks the gap for intervening source ink. When present it widens the first automatic crop and flags the preserved area for manual review. A formula captured this way is image content and may still be absent from the transcription. The previous crop remains available in assets. Manual boxes and vector clips are unchanged. Full-page fallbacks in the advanced modes link to source context.
 - `pages[N].inspection.reviewed_equations` counts matching occurrences of normalized display equations and inline equalities in a human-reviewed page. Signs and scripts matter. Accepting the unchanged draft is self-agreement. It cannot provide an independent accuracy estimate. Use separately prepared references for evaluation. Compiler warning counts, crop coverage and model agreement do not measure recognition accuracy.
+
+### Reading the review flags
+
+An OCR diagram description can disagree with the source. When it is followed by a numbered figure caption, the exporter retains that transcribed caption and withholds the model's separate description. Short captions stay with their images when the Markdown structure permits. **Checks and readings** shows the withheld description. A caption check is a request to inspect the source, not a confirmed error.
+
+If two automatic markers disagree with two distinct side-by-side embedded images, the exporter retains both displayed placements instead of assigning the old captions. Annotations between the images may require a shared full-width view. The original image files, bounds and unconfirmed labels remain available for review. Explicit crops, manual overrides and vector clips do not use this reassignment. An unresolved automatic pair in an advanced mode may use a source band delimited by full-width whitespace. A whole-page no-content marker shows the source and asks you to confirm that it is blank.
+
+Even Fast checks for a repeated indexed equality, self-reference with an extra term, an empty sum, identical symbolic summation bounds, a possible integral without a differential and a changed point label across a time derivative. The unusual form may be intentional or present in the source. Compare the evidence before editing. Earlier render diagnostics are stored separately when retypesetting the same raw draft.
 
 ## Engineering checks
 

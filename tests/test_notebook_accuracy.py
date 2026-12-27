@@ -258,3 +258,170 @@ class AccuracyTests(unittest.TestCase):
         with Image.open(self.root/"joined-p2-1.png") as crop:
             with Image.open(path) as source:
                 self.assertEqual(crop.tobytes(), source.crop((18,60,360,300)).tobytes())
+
+    def test_chart_tables_and_inline_prose(self):
+        table = "<table><tr><th>A</th><td>P_low</td></tr></table>"
+        self.assertFalse(accuracy.numeric_table(table))
+        for text in ("### Temperature plot\n"+table, table+"\n\n**Figure 3.4** Example",
+                     "### Cycle diagram\n| axis | state |\n|---|---|\n| V | B |"):
+            self.assertTrue(accuracy.inspect(text, [], [], [])["chart_table"])
+            self.assertFalse(accuracy.inspect(text, [], [], [], digital=True)["chart_table"])
+        self.assertFalse(accuracy.chart_table("### Terms\n"+table+"\n\nOrdinary prose."))
+        self.assertFalse(accuracy.math_checks("$W = 4 +$ the shaded area."))
+        self.assertTrue(accuracy.math_checks("$$W = 4 +$$ the shaded area."))
+        self.assertTrue(accuracy.math_checks("$W = 4 +$\nOther material."))
+
+    def test_ambiguous_labels_link_original_and_keep_context(self):
+        from dataclasses import replace
+        from notebook_export.localvault_figures import ResolvedFigure, extract_figure_markers
+        snapshot = self.root/"source.png"
+        with Image.new("RGB", (360, 640), "white") as image:
+            draw = ImageDraw.Draw(image)
+            for x in (12, 200):
+                draw.rectangle((x,30,x+120,175), outline="black", width=4)
+            image.save(snapshot)
+        left = ResolvedFigure("p2-f1",2,"first","drawing",(540,40,950,290),
+                              "assets/left.png","png_crop",.8,False)
+        other = replace(left, figure_id="p2-f2", uncertain=True, asset_type="full_page_fallback")
+        def test_pair(a, gap):
+            text = "![drawing: first]"+gap+"![drawing: second]"
+            return accuracy.ambiguous_pair_context([a,other],extract_figure_markers(text,2),text,snapshot)
+        for kind in ("manual","digital"):
+            self.assertFalse(test_pair(replace(left, source=kind)," "))
+        self.assertFalse(test_pair(left," intervening note "))
+        result, = test_pair(left," ")
+        self.assertTrue(left.link_only)
+        self.assertEqual(result["figures"], ["p2-f1","p2-f2"])
+        with Image.open(snapshot) as src, Image.open(self.root/Path(left.context_rel).name) as band:
+            self.assertEqual(band.tobytes(), src.crop(result["pixel_box"]).tobytes())
+            self.assertEqual(band.width, src.width)
+
+    def test_math_label_and_stale_diagnostics(self):
+        from notebook_export.localvault_notebook_vision import latex
+        from notebook_export.localvault_latex import notebook_visible_symbols
+        raw = r"Q = B_x \quad \text{$B_x$ = factor}"
+        self.assertIn(r"\quad {B_x}\text{ = factor}", latex("math", raw))
+        self.assertIsNone(latex("math", r"\text{$\input{private}$}"))
+        self.assertIsNone(latex("math", r"\text{$x$}\input{private}"))
+        self.assertIsNone(latex("math", r"\text{$x$ test $y$}"))
+        self.assertEqual(notebook_visible_symbols("one\u2002two\u200athree"),"one two three")
+        report = {"pages":{"1":{"page":1,"raw_markdown":"$$"+raw+"$$",
+                                 "warnings":["Unsupported math: old","Unconfirmed crop"]}}}
+        (self.root/"review.json").write_text(json.dumps(report))
+        page = nb.load_cached_source(self.root).pages[1]
+        self.assertEqual(page["warnings"],["Unconfirmed crop"])
+        self.assertEqual(page["previous_render_warnings"],["Unsupported math: old"])
+
+    def test_two_mispairings_use_complete_unique_source_images(self):
+        from dataclasses import replace
+        from notebook_export.localvault_figures import ResolvedFigure, extract_figure_markers, norm_to_pixel_box
+        markers = extract_figure_markers("![drawing: left]\n\n![photo: right]", 1)
+        first = ResolvedFigure("p1-f1", 1, "left", "drawing", (670,300,750,450),
+                               "assets/wrong.png", "png_crop", .8, False)
+        second = replace(first, figure_id="p1-f2", bbox=(10,790,250,910), caption="right")
+        boxes = [(60,160,510,560), (585,190,930,500)]
+        candidates = [{"kind":"embedded image","bbox":b} for b in boxes]*2
+        figs = [first, second]
+        self.assertEqual(accuracy.paired_placements(figs, markers, candidates), boxes)
+        for changed in (replace(first, source="manual"), replace(first, asset_type="pdf_clip")):
+            self.assertFalse(accuracy.paired_placements([changed,second],markers,candidates))
+        self.assertFalse(accuracy.paired_placements(figs, markers, candidates+[
+            {"kind":"embedded image","bbox":(200,680,800,940)}]))
+        snapshot = self.root/"source.png"
+        with Image.new("RGB",(400,600),"white") as img:
+            draw = ImageDraw.Draw(img)
+            draw.line((0,0,399,599), fill="red", width=4)
+            img.save(snapshot)
+            updates = accuracy.retain_placements(figs, boxes, snapshot)
+            self.assertEqual(updates[1]["initial_box"],second.bbox)
+            for f,box in zip(figs,boxes):
+                self.assertTrue(f.uncertain)
+                self.assertNotEqual(f.caption,f.display_caption)
+                with Image.open(self.root/Path(f.asset_rel).name) as crop:
+                    self.assertEqual(crop.tobytes(),img.crop(norm_to_pixel_box(box,*img.size)).tobytes())
+        self.assertFalse(accuracy.paired_placements(
+            [replace(first,bbox=boxes[0]), replace(second,bbox=boxes[1])],markers,candidates))
+
+    def test_keep_numbered_caption_separate_from_draft_description(self):
+        from notebook_export.localvault_figures import extract_figure_markers, ResolvedFigure
+        from notebook_export.localvault_ocria_render import _figure_tex_block, render_page_markdown
+        raw = "![drawing: spheres]\n\n**Figure 3-1** A pair of rings."
+        marker, = extract_figure_markers(raw,1)
+        self.assertEqual(accuracy.source_caption(raw,marker), "Figure 3-1")
+        self.assertFalse(accuracy.source_caption(raw.replace("**Figure","Prose about **Figure"),marker))
+        fig = ResolvedFigure("p1-f1",1,"spheres","drawing",(10,10,800,800),"assets/a.png",
+                             "png_crop",.9,False,display_caption="Source diagram.")
+        self.assertNotIn("spheres", _figure_tex_block(marker,fig))
+        rendered = render_page_markdown(raw,figure_markers=[marker],resolved_figures=[fig])
+        self.assertIn("A pair of rings",rendered)
+        self.assertNotIn("spheres",rendered)
+        self.assertEqual(fig.caption,"spheres")
+
+    def test_notation_cues_without_rewriting(self):
+        samples = [(r"$$\Delta X_1 = \Delta X_1 + p$$","both sides"),
+                   (r"$$\vec{v}_A=\frac{d\vec{r}_B}{dt}$$","point label"),
+                   (r"$$\sum_{j=k}^k F_j$$","lower bound"),
+                   (r"$$\int f(t) \dot{x}$$","differential"),
+                   (r"$$x=[a+\sum]$$","operand"),
+                   (r"$$u_a=u_a=0$$","repeated indexed")]
+        for raw, reason in samples:
+            self.assertIn(reason,str(accuracy.notation_risks(raw)))
+        for raw in [r"$$\int f(x)\,dx$$", r"$$\vec{v}_B=\frac{d\vec{r}_B}{dt}$$",
+                    r"$$\sum_{j=1}^k F_j$$", r"$$x_a=x_b+P$$"]:
+            self.assertFalse(accuracy.notation_risks(raw))
+
+    def test_provider_blank_sentinel_is_not_published_as_text(self):
+        raw = "\x60\x60\x60markdown\nNO_CONTENT_HERE\n\x60\x60\x60"
+        pages = {1: dict(page=1, warnings=[], raw_markdown=raw)}
+        with pdfium.PdfDocument(self.source) as doc:
+            tex = nb.build_sources(self.root, "Notes", pages, {}, doc)
+        self.assertIn("source-p1.png",tex)
+        self.assertNotIn("NO_CONTENT_HERE",(self.root/"notebook.md").read_text())
+        self.assertEqual((self.root/"source-1.md").read_text(),raw)
+        self.assertTrue(pages[1]["inspection"]["issues"])
+
+    def test_placement_band_preserves_writing_between_photos(self):
+        from notebook_export.localvault_figures import ResolvedFigure
+        from dataclasses import replace
+        first = ResolvedFigure("p1-f1",1,"A","image",(100,150,450,440),"assets/a.png","png_crop",0,True)
+        second = replace(first, figure_id="p1-f2", bbox=(600,200,950,400))
+        snapshot = self.root/"test.png"
+        with Image.new("RGB",(1000,1000),"white") as image:
+            draw = ImageDraw.Draw(image)
+            draw.rectangle(first.bbox,fill="gray")
+            draw.rectangle(second.bbox,fill="gray")
+            image.save(snapshot)
+            self.assertIsNone(accuracy.shared_placement_band([first,second],snapshot))
+            draw.line((300,250,570,360),width=5,fill="black")
+            image.save(snapshot)
+            result = accuracy.shared_placement_band([first,second],snapshot)
+            with Image.open(self.root/Path(result["context"]).name) as band:
+                self.assertEqual(band.tobytes(),image.crop(result["pixel_box"]).tobytes())
+        self.assertTrue(first.link_only and second.link_only)
+        self.assertIsNotNone(first.context_rel)
+
+    @unittest.skipUnless(shutil.which("pandoc"), "Pandoc required")
+    def test_numbered_caption_kept_with_crop_and_escaped(self):
+        from notebook_export.localvault_figures import ResolvedFigure, extract_figure_markers
+        from notebook_export.localvault_ocria_render import convert
+        fig = ResolvedFigure("p1-f1",1,"incorrect label","drawing",(20,10,550,310),"assets/a.png",
+                             "png_crop",.9,False,caption_label="Figure 3.2")
+        text = "![drawing: proposed]\n\n**Figure 3.2** Actual $p$ & $q$.\n\nFollowing text."
+        tex = convert(text,[],figure_markers=extract_figure_markers(text,1),resolved_figures=[fig])
+        self.assertNotIn("incorrect label", tex)
+        self.assertEqual(tex.count("Figure 3.2"),1)
+        self.assertIn(r"\&",tex)
+        self.assertLess(tex.index("Actual"),tex.index(r"\end{minipage}"))
+        self.assertLess(tex.index(r"\end{minipage}"),tex.index("Following text"))
+
+    @unittest.skipUnless(shutil.which("pandoc"), "Pandoc required")
+    def test_fast_notation_warning_links_original_without_changing_ocr(self):
+        raw = "$$G_1 = G_1 + F$$"
+        pages = {1: dict(page=1, warnings=[], raw_markdown=raw)}
+        with pdfium.PdfDocument(self.source) as doc:
+            tex = nb.build_sources(self.root, "Notes", pages, {}, doc)
+        self.assertIn(r"\hyperlink{appendix-p1}",tex)
+        self.assertIn(r"\hypertarget{appendix-p1}",tex)
+        self.assertTrue((self.root/"assets/source-p1.png").exists())
+        self.assertEqual((self.root/"source-1.md").read_text(), raw)
+        self.assertTrue(pages[1]["inspection"]["notation_risks"])

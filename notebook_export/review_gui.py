@@ -193,6 +193,17 @@ def show_review(parent, folder, on_save, on_retry=None):
         flags.set(f"Page {active}   •   {record.get('action', 'Undecided')}   •   "
                   + (items[0] if items else "Check the source even when no issue was detected."))
         checks = [*items, *page.get("warnings", [])]
+        if audit.get("presentation") == "original":
+            checks.insert(0, "Original shown. Markdown is still a draft. Check all tables against the source before accepting.")
+        for figure in report.get("figures", {}).get(active, []):
+            if figure.get("display_caption") and not audit.get("ambiguous_pairs"):
+                checks.append(f"Unconfirmed generated label {figure['figure_id']}: {figure['caption']}")
+        if audit.get("ambiguous_pairs"):
+            labels = {f["figure_id"]: f["caption"] for f in report.get("figures", {}).get(active, [])}
+            for pair in audit["ambiguous_pairs"]:
+                checks.extend(f"Unconfirmed label {key}: {labels.get(key, '')}" for key in pair["figures"])
+        if page.get("previous_render_warnings"):
+            checks.append("Earlier rendering only: " + " / ".join(page["previous_render_warnings"]))
         if audit.get("math_review"):
             from collections import Counter
             statuses = Counter(r["status"] for r in audit["math_review"])

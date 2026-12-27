@@ -177,9 +177,11 @@ def render_page_markdown(cleaned_md, *, figure_markers=None, resolved_figures=No
         start, end = marker.source_span
         out.append(cleaned_md[cursor:start])
         asset_rel = fig.asset_rel.replace("\\", "/")
-        alt = _escape_md_alt(fig.caption)
+        alt = _escape_md_alt(fig.display_caption or fig.caption)
         if marker.is_mermaid:
             out.append(marker.raw_text.rstrip() + f"\n\n![{alt}]({asset_rel})")
+        elif fig.context_rel:
+            out.append(f"![Original context, labels unconfirmed]({fig.context_rel})")
         elif fig.link_only:
             out.append(f"[Check diagram on original page {fig.page}](assets/source-p{fig.page}.png)")
         elif fig.uncertain:
@@ -194,9 +196,11 @@ def render_page_markdown(cleaned_md, *, figure_markers=None, resolved_figures=No
 
 def _figure_tex_block(marker, fig, width_fraction=None) -> str:
     asset_rel = fig.asset_rel.replace("\\", "/")
+    if fig.context_rel:
+        return rf"\lvfigure{{{fig.context_rel}}}{{Original context. Check both diagram labels.}}{{{fig.page}}}{{0}}"
     if fig.link_only and not marker.is_mermaid:
         return rf"\par\hyperlink{{appendix-p{fig.page}}}{{Check diagram on original page {fig.page}}}\par"
-    caption = notebook_caption_tex(fig.caption)
+    caption = "" if fig.caption_label else notebook_caption_tex(fig.display_caption or fig.caption)
     uncertain_flag = "1" if fig.uncertain else "0"
     lv_fig = rf"\lvfigure{{{asset_rel}}}{{{caption}}}{{{fig.page}}}{{{uncertain_flag}}}"
     if width_fraction is not None:
@@ -316,7 +320,20 @@ def convert(markdown, warnings, *, figure_markers=None, resolved_figures=None, f
             else:
                 block = _figure_tex_block(marker, fig, (figure_widths or {}).get(fig.figure_id))
             parts.append(text[cursor:start])
-            parts.append("\n\n" + protect(block) + "\n\n")
+            # Keep a short numbered source caption with the image. The caption
+            # still passes through normal Markdown and math escaping.
+            if not pair and fig.caption_label and not fig.link_only and not marker.is_mermaid:
+                tail = text[end:]
+                line = re.match(r"\s*([^\r\n]{1,420})(?:\r?\n[ \t]*\r?\n|\s*\Z)", tail)
+                if (line and fig.caption_label in line[1] and "![" not in line[1]
+                        and not re.search(r"<table\b|\$\$|^#", line[1], re.I)):
+                    parts.extend(["\n\n", protect(r"\par\noindent\begin{minipage}{\linewidth}"+block),
+                                  "\n\n", line[1], "\n\n", protect(r"\end{minipage}\par"), "\n\n"])
+                    end += line.end()
+                else:
+                    parts.append("\n\n" + protect(block) + "\n\n")
+            else:
+                parts.append("\n\n" + protect(block) + "\n\n")
             cursor = end
             i += 1
         parts.append(text[cursor:])
@@ -332,7 +349,9 @@ def convert(markdown, warnings, *, figure_markers=None, resolved_figures=None, f
             repaired = _sanitize_math_block(value, display=False)
             safe = latex("math", repaired[1:-1])
         if not safe:
-            warnings.append(f"Unsupported math: {value[:100]}")
+            warning = f"Unsupported math: {value[:100]}"
+            if warning not in warnings:
+                warnings.append(warning)
             return protect(r"\checkline{" + escape_latex_text(" ".join(value.split())) + "}")
         body = safe[len(r"\(\displaystyle "):-2]
         if display:

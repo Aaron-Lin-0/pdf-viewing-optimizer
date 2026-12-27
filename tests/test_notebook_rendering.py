@@ -184,7 +184,8 @@ class NotebookRenderingTests(unittest.TestCase):
             caption = "rm" if family == "rmfamily" else "sf"
             self.assertIn("\\DeclareRobustCommand{\\lvheadingfamily}{\\" + family + "}", tex)
             self.assertIn("font={small," + caption + "}", tex)
-            for token in (r"\fancyhead[L]{\small\lvheadingfamily",
+            for token in (r"\fancyhead[L]{\adjustbox{max width=.40\headwidth}{\small\lvheadingfamily",
+                          r"\fancyhead[R]{\adjustbox{max width=.57\headwidth}{\small\lvheadingfamily",
                           r"\renewcommand{\cftchapfont}{\lvheadingfamily",
                           r"\renewcommand{\cftsecfont}{\lvheadingfamily",
                           r"\footnotesize\lvheadingfamily\color{lvMuted}",

@@ -160,8 +160,8 @@
 \newcommand{\notestitle}{<< short_title >>}
 <% if theme.running_headers %>
 \pagestyle{fancy}\fancyhf{}
-\fancyhead[L]{\small\lvheadingfamily\bfseries\color{lvAccent}\notestitle}
-\fancyhead[R]{\small\lvheadingfamily\color{lvMuted}\nouppercase{\rightmark}}
+\fancyhead[L]{\adjustbox{max width=.40\headwidth}{\small\lvheadingfamily\bfseries\color{lvAccent}\notestitle}}
+\fancyhead[R]{\adjustbox{max width=.57\headwidth}{\small\lvheadingfamily\color{lvMuted}\nouppercase{\rightmark}}}
 \fancyfoot[R]{\lvheadingfamily\small\color{lvMuted}\thepage}
 \renewcommand{\headrulewidth}{<< theme.header_rule_width >>}
 \renewcommand{\headrule}{\hbox to\headwidth{\color{lvRule}\leaders\hrule height \headrulewidth\hfill}}

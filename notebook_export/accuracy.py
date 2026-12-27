@@ -56,6 +56,40 @@ def equations(text):
     return [m[1] or m[2] for m in MATH.finditer(text) if m[1] or "=" in m[2]]
 
 
+def source_caption(text, marker):
+    # A numbered caption from the source is stronger evidence than a generated
+    # alt description, though it too is OCR and may contain mistakes.
+    tail = text[marker.source_span[1]:].lstrip()
+    match = re.match(r"(?i)(?:\*\*|__)?(fig(?:ure)?\.?\s+\d+(?:[.-]\d+)*[a-z]?)\b", tail)
+    return match[1] if match else None
+
+
+def notation_risks(text):
+    """Review cues only. Never infer a replacement from a physical identity."""
+    issues = []
+    for i, value in enumerate(equations(text), 1):
+        compact = re.sub(r"\s+|&", "", value)
+        prefix = f"Equation {i}: "
+        for line in re.split(r"\\\\", compact):
+            line = re.sub(r"^\\begin\{(?:aligned|gathered|align\*?)\}", "", line)
+            lhs, sep, rhs = line.partition("=")
+            if sep and len(lhs) >= 2 and rhs.startswith((lhs+"+", lhs+"-")):
+                issues.append(prefix+"same expression appears on both sides with an extra term. Check the source variable and sign.")
+        if re.search(r"\\sum\s*_\s*\{\s*[a-zA-Z]\s*=\s*([a-zA-Z])\s*\}\s*\^\s*(?:\{\s*\1\s*\}|\1)", value):
+            issues.append(prefix+"sum starts and ends at the same symbol. Check the lower bound.")
+        if re.search(r"\\int\b", value) and not re.search(
+                r"(?<![a-zA-Z\\])d\s*(?:\\|[a-zA-Z])|\\(?:mathrm|text)\{d\}|\\partial", value):
+            issues.append(prefix+"integral without a clear differential. Check for a mistaken symbol or missing term.")
+        if re.search(r"\\sum\s*[\]\)]", value):
+            issues.append(prefix+"sum symbol without an operand. Check for a missing vector or term.")
+        if re.search(r"(?:^|=)([a-zA-Z]_(?:[a-zA-Z0-9]|\{[a-zA-Z0-9]+\}))=\1=",compact):
+            issues.append(prefix+"repeated indexed symbol in an equality chain. Compare the labels.")
+        point = re.search(r"\\vec\{[a-zA-Z]\}_\{?([A-Za-z])\}?=\\frac\{d\\vec\{[a-zA-Z]\}_\{?([A-Za-z])\}?\}\{dt\}",compact)
+        if point and point[1] != point[2]:
+            issues.append(prefix+"point label changes across a time derivative. Check subscripts and missing time derivatives.")
+    return list(dict.fromkeys(issues))
+
+
 def repeated_span(text):
     """Report repeated runs without deleting legitimate repeated derivations."""
     blocks = [" ".join(b.split()) for b in re.split(r"\n\s*\n", text) if b.strip()]
@@ -68,6 +102,18 @@ def repeated_span(text):
         if i - prev >= 3:
             return [prev + 1, i + 1]
     return None
+
+
+def chart_table(text):
+    """Table hypotheses adjoining graph prose or a figure caption need source review."""
+    for match in re.finditer(r"<table\b.*?</table>|(?:^[ \t]*\|[^\n]*\|[ \t]*\r?\n?){2,}", text, re.I | re.S | re.M):
+        before = text[:match.start()].rstrip().splitlines()
+        heading = before[-1] if before else ""
+        following = text[match.end():].lstrip()
+        if (re.search(r"(?i)\b(?:plots?|charts?|graph|diagram|axes|isotherms?)\b", heading)
+                or re.match(r"(?i)^[*#_ \t]*(?:figure|fig\.)\s+\d", following)):
+            return True
+    return False
 
 
 def numeric_table(text):
@@ -83,10 +129,17 @@ def numeric_table(text):
 
 def math_checks(text):
     issues = []
-    for index, expr in enumerate(equations(text), 1):
+    from .localvault_ocria_benchmark import MATH
+    spans = (m for m in MATH.finditer(text) if m[1] or "=" in m[2])
+    for index, match in enumerate(spans, 1):
+        expr = match[1] or match[2]
         stripped = re.sub(r"\\(?:quad|qquad|,|;|!)", "", expr).strip()
         if re.search(r"(?:[=+*/−-]|\\(?:times|cdot|frac))$", stripped):
-            issues.append(f"Equation {index} ends in an operator. Check for a missing term.")
+            # Inline formulas may continue directly in prose, e.g. "$x =$ length".
+            prose_continues = (not match[1] and stripped.endswith(("+", "="))
+                               and re.match(r"[ \t]+[^\W\d_]", text[match.end():]))
+            if not prose_continues:
+                issues.append(f"Equation {index} ends in an operator. Check for a missing term.")
         if re.search(r"\\(?:d|t)?frac\s*\{\s*\}|\\(?:d|t)?frac\s*\{[^{}]*\}\s*\{\s*\}", expr):
             issues.append(f"Equation {index} has an empty fraction operand.")
         # Only check complete literal integer equalities. Never evaluate TeX.
@@ -167,18 +220,74 @@ def image_candidates(source, number, snapshot):
         image.thumbnail((1500, 1500))
         candidates = figures._detect_graphic_candidates_raster(image)
     if source is not None:
-        # PyMuPDF reports the placement matrix of nested images in unrotated
-        # coordinates. Project to the displayed CropBox before comparing crops.
-        import pymupdf
-        page = source[number-1]
-        rect = page.rect
-        for item in page.get_image_info():
-            box = (pymupdf.Rect(item["bbox"]) * page.rotation_matrix) & rect
-            if box.is_empty or not .004 <= box.get_area()/rect.get_area() < .85:
-                continue
-            bbox = [round(1000 * v / d, 2) for v, d in zip(box, (rect.width, rect.height)*2)]
-            candidates.append({"bbox": bbox, "kind": "embedded image"})
+        candidates.extend(embedded_regions(source, number))
     return candidates
+
+
+def embedded_regions(source, number):
+    """Ignore repeated paint of the same placement. Never deduplicate by image identity alone."""
+    import pymupdf
+    page = source[number-1]
+    rect = page.rect
+    seen = set()
+    for item in page.get_image_info():
+        box = (pymupdf.Rect(item["bbox"]) * page.rotation_matrix) & rect
+        if box.is_empty or not .004 <= box.get_area()/rect.get_area() < .85:
+            continue
+        bbox = tuple(round(1000 * v / d, 2) for v, d in zip(box, (rect.width, rect.height)*2))
+        if bbox not in seen:
+            seen.add(bbox)
+            yield {"bbox": list(bbox), "kind": "embedded image"}
+
+
+def paired_placements(figures, markers, candidates):
+    """Only an unambiguous pair of substantial, disjoint, horizontally aligned placements."""
+    if len(figures) != 2 or len(markers) != 2 or any(
+            m.has_explicit_box or m.is_mermaid for m in markers):
+        return []
+    if any(f.source not in ("deterministic", "fallback") or f.asset_type == "pdf_clip" for f in figures):
+        return []
+    # Ignore thin annotation rules and small decorations. The two image
+    # placements must be comparable in size and share a display row.
+    large = sorted({tuple(c["bbox"]) for c in candidates if c["kind"] == "embedded image"
+                    and c["bbox"][2]-c["bbox"][0] >= 100 and c["bbox"][3]-c["bbox"][1] >= 100})
+    if len(large) != 2:
+        return []
+    (x,y,r,b), (l,t,u,v) = large
+    if (r > l or min(b,v)-max(y,t) < .65*min(b-y,v-t)
+            or not .25 <= ((r-x)*(b-y))/((u-l)*(v-t)) <= 4):
+        return []
+    # Do not replace crops which already cover both placements in order.
+    if all(f.bbox and not f.uncertain and fraction_covered(box, f.bbox) >= .85
+           for box, f in zip(large, figures)):
+        return []
+    return large
+
+
+def fraction_covered(box, covering):
+    x,y,r,b = box
+    l,t,u,v = covering
+    return max(0,min(r,u)-max(x,l))*max(0,min(b,v)-max(y,t))/max(1,(r-x)*(b-y))
+
+
+def retain_placements(figures, placements, snapshot):
+    """Retain displayed pixels including writing over photos. Do not assert semantic pairings."""
+    from dataclasses import replace
+    from PIL import Image
+    from .localvault_figures import norm_to_pixel_box
+    changes = []
+    with Image.open(snapshot) as image:
+        for index, (figure, box) in enumerate(zip(figures, placements)):
+            dest = snapshot.parent/f"placement-p{figure.page}-{index+1}.png"
+            with image.crop(norm_to_pixel_box(box,*image.size)) as crop, dest.open("xb") as stream:
+                crop.save(stream, format="PNG")
+            changes.append(dict(figure_id=figure.figure_id, initial_box=figure.bbox,
+                                initial_asset=figure.asset_rel, context_box=list(box)))
+            figures[index] = replace(figure, bbox=box, asset_rel="assets/"+dest.name,
+                asset_type="png_crop", source="embedded placement", uncertain=True,
+                fallback_rel="assets/"+snapshot.name, confidence=0.0, padding_norm=(0,0),
+                display_caption="Original image. Check the label and reading order.")
+    return changes
 
 
 def shallow_crop(box):
@@ -188,7 +297,8 @@ def shallow_crop(box):
 
 def inspect(raw, assets, candidates, readings, digital=False, *, advanced=False, units=None):
     from . import engineering_math
-    issues = math_checks(raw)
+    notation = notation_risks(raw)
+    issues = math_checks(raw) + notation
     assumptions = engineering_math.declarations(raw, units) if advanced else {}
     rows = engineering_math.analyze(equations(raw), assumptions) if advanced else []
     for row in rows:
@@ -196,6 +306,9 @@ def inspect(raw, assets, candidates, readings, digital=False, *, advanced=False,
     repeated = repeated_span(raw)
     if repeated:
         issues.append(f"Repeated passage starting at blocks {repeated[0]} and {repeated[1]}.")
+    chart = not digital and chart_table(raw)
+    if chart:
+        issues.append("A table adjoins a chart description or figure caption. Check the source before using its entries.")
     table = not digital and numeric_table(raw)
     if table:
         issues.append("Numeric table from OCR. Check for inferred chart values against the original.")
@@ -213,8 +326,8 @@ def inspect(raw, assets, candidates, readings, digital=False, *, advanced=False,
     comparison = compare_readings(raw, readings) if readings else None
     if comparison and (comparison["full_only"] or comparison["region_only"]):
         issues.append("Regional and full-page equations differ. Check signs, scripts and omitted lines.")
-    return {"math_review": rows, "unit_assumptions": assumptions, "issues": issues, "graphic_regions": regions, "equation_comparison": comparison,
-            "numeric_table": table, "repeated_blocks": repeated}
+    return {"math_review": rows, "notation_risks": notation, "unit_assumptions": assumptions, "issues": issues, "graphic_regions": regions, "equation_comparison": comparison,
+            "numeric_table": table, "chart_table": chart, "repeated_blocks": repeated}
 
 
 def expand_embedded_crops(figures, regions, snapshot):
@@ -306,6 +419,82 @@ def preserve_intervening_ink(figures, markers, cleaned, snapshot):
         kept.append({"figure_id": a.figure_id, "initial_box": list(a.bbox), "initial_asset":a.asset_rel,
                      "context_box":list(box), "gap":[r, max(y,t), l, min(bottom,v)]})
     return kept
+
+
+def shared_placement_band(figures, snapshot):
+    """Keep annotation tails that extend beyond embedded images into the gutter."""
+    from PIL import Image
+    from .source_evidence import ink_mask
+    from .localvault_figures import norm_to_pixel_box
+    first, second = figures
+    with Image.open(snapshot) as image:
+        _, y, r, b = norm_to_pixel_box(first.bbox, *image.size)
+        l, t, _, v = norm_to_pixel_box(second.bbox, *image.size)
+        if l-r < 10:
+            return None
+        mask = ink_mask(image)
+        top, bottom = min(y,t), max(b,v)
+        mid = mask[top:bottom, r+(l-r)//6:l-(l-r)//6]
+        if mid.any(axis=0).mean() < .25 or mid.any(axis=1).mean() < .04:
+            return None
+        rows = mask.any(axis=1)
+        gap = max(2, image.height//300)
+        top = next((k for k in range(top,gap-1,-1) if not rows[k-gap:k].any()),0)
+        bottom = next((k for k in range(bottom,image.height-gap) if not rows[k:k+gap].any()),image.height)
+        if bottom-top > .6*image.height:
+            return None
+        box = (0,top,image.width,bottom)
+        dest = snapshot.parent/f"placement-row-p{first.page}.png"
+        with image.crop(box) as band, dest.open("xb") as stream:
+            band.save(stream,format="PNG")
+    first.context_rel = "assets/"+dest.name
+    first.link_only = second.link_only = True
+    return dict(context=first.context_rel, pixel_box=list(box))
+
+
+def ambiguous_pair_context(figures, markers, cleaned, snapshot):
+    """An automatic crop next to a failed marker may belong to either label.
+
+    Show the whole horizontal source band bounded by whitespace instead of
+    assigning the surviving crop to a caption. Keep both original records.
+    """
+    from PIL import Image
+    from .source_evidence import ink_mask
+
+    hints = []
+    for i, (left, right) in enumerate(zip(figures, figures[1:])):
+        if (left.page != right.page or left.kind != right.kind
+                or any(m.is_mermaid or m.has_explicit_box for m in markers[i:i+2])
+                or cleaned[markers[i].source_span[1]:markers[i+1].source_span[0]].strip()):
+            continue
+        pair = (left, right)
+        good = [f for f in pair if f.source == "deterministic" and f.asset_type == "png_crop"
+                and f.bbox and not f.uncertain and not shallow_crop(f.bbox)]
+        if len(good) != 1 or not any(f.asset_type == "full_page_fallback" for f in pair):
+            continue
+        figure = good[0]
+        if figure.link_only:
+            continue
+        figure.link_only = True
+        hint = {"figures": [f.figure_id for f in pair], "context": None}
+        hints.append(hint)
+        with Image.open(snapshot) as image:
+            ink = ink_mask(image).any(axis=1)
+            h = image.height
+            start, end = int(figure.bbox[1]*h/1000), int(figure.bbox[3]*h/1000)
+            # Cut only across clear full-width whitespace. A long band is
+            # already available in the appendix, so don't repeat it inline.
+            gap = max(2, h//200)
+            top = next((y for y in range(start, gap-1, -1) if not ink[y-gap:y].any()), 0)
+            bottom = next((y for y in range(end, h-gap) if not ink[y:y+gap].any()), h)
+            if bottom-top > .45*h or bottom <= top:
+                continue
+            path = snapshot.parent/f"band-p{figure.page}-{i+1}.png"
+            with image.crop((0,top,image.width,bottom)) as band, path.open("xb") as stream:
+                band.save(stream, format="PNG")
+            figure.context_rel = f"assets/{path.name}"
+            hint.update(context=figure.context_rel, pixel_box=[0, top, image.width, bottom])
+    return hints
 
 
 def compare_prose(raw, readings):

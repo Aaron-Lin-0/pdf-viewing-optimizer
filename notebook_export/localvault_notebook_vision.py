@@ -42,6 +42,13 @@ def image_part(image):
     return {"type": "image_url", "image_url": {"url": url}}
 
 
+def _inline_label(match):
+    """Lift simple inline symbols out of a text annotation, retaining the label."""
+    left, symbol, right = match.groups()
+    parts = [r"\text{" + s + "}" if s else "" for s in (left, right)]
+    return parts[0] + "{" + symbol + "}" + parts[1]
+
+
 def latex(kind, value):
     if not isinstance(value, str) or not value.strip() or len(value) > 12000:
         return None
@@ -49,6 +56,11 @@ def latex(kind, value):
     if kind == "text":
         return escape_latex_text(value)
     value = "".join(_MATH_UNICODE_MAP.get(c, c) for c in value)
+    # Only plain label text around a single sub/superscripted Latin symbol.
+    # The complete result still goes through the normal command allowlist.
+    if "$" in value:
+        value = re.sub(r"\\text\{([^{}$\\]*)\$([A-Za-z](?:[_^](?:[A-Za-z0-9]|\{[A-Za-z0-9]+\}))*)\$([^{}$\\]*)\}",
+                       _inline_label, value)
     # A literal number sign in a text annotation is common on handwritten sheets.
     value = re.sub(r"\\text\{[^{}]*\}", lambda m: re.sub(r"(?<!\\)#", r"\\#", m[0]), value)
     if kind != "math" or any(c in value for c in ("^^", "%", "$", "~")):

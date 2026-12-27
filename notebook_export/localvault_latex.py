@@ -189,6 +189,9 @@ def notebook_visible_symbols(tex: str) -> str:
     This is deliberately not a general Unicode rewrite or OCR correction.
     """
     def symbol(ch):
+        # Keep word boundaries when the selected font lacks Unicode en/hair spaces.
+        if ch in ("\u2002", "\u200a"):
+            return " "
         if ch in _NOTEBOOK_MATH_GLYPHS:
             cmd = _NOTEBOOK_MATH_GLYPHS[ch]
             label = cmd.lstrip("\\")
