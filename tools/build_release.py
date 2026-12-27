@@ -16,13 +16,13 @@ PROGRAM=['tools/build_boox_renderer.py','vendor/boox-renderer/README.md','vendor
          'tools/experiment_manifest.py','tools/pdf_characterize.py','tools/revision_pages.py','tools/normalize_boox.py',
          'tools/bitmap_objects.py']
 NOTEBOOK_THEMES = "classic-monograph compact compact-reference latex-default modern-engineering textbook times-academic none".split()
-NOTEBOOK_MODULES = "__init__ accuracy engineering_math focused_ocr source_evidence equation_review review_gui review_tools config localvault_console localvault_converter localvault_figures localvault_latex localvault_notebook localvault_notebook_review localvault_notebook_score localvault_notebook_themes localvault_notebook_vision localvault_ocria_benchmark localvault_ocria_render localvault_utils".split()
+NOTEBOOK_MODULES = "__init__ page_rasters accuracy engineering_math focused_ocr source_evidence equation_review review_gui review_tools config localvault_console localvault_converter localvault_figures localvault_latex localvault_notebook localvault_notebook_review localvault_notebook_score localvault_notebook_themes localvault_notebook_vision localvault_ocria_benchmark localvault_ocria_render localvault_utils".split()
 PROGRAM += ["tools/score_notebook_fidelity.py", "notebook_pdf.py", "notebook_gui.py", "requirements-notebook.txt",
             "notebook_export/templates/notebook/book.tex.j2", "notebook_export/templates/notebook/native.tex.j2"]
 PROGRAM += [f"notebook_export/{name}.py" for name in NOTEBOOK_MODULES]
 PROGRAM += [f"notebook_export/templates/notebook/themes/{name}.yaml" for name in NOTEBOOK_THEMES]
 PROGRAM += [f"examples/notebook-themes/{theme}.png" for theme in NOTEBOOK_THEMES]
-DOCS=["docs/notebooks.md", "examples/notebook-themes/comparison.png",
+DOCS=["docs/notebooks.md", "docs/notebook-influences.md", "examples/notebook-themes/comparison.png",
       *[f"examples/notebook-themes/{theme}.pdf" for theme in NOTEBOOK_THEMES],
       'docs/boox-note-handoff.md','docs/adr-batch-workflow.md','docs/audit-repair-walkthrough.md','docs/comparison.md',
       'docs/overnight-benchmark.md',

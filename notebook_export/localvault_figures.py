@@ -436,10 +436,14 @@ def _ink_mask(image: Image.Image, *, suppress_grid: bool = True) -> np.ndarray:
 
     if suppress_grid and min(h, w) >= 120:
         # Suppress faint periodic page-grid or ruled notebook lines without erasing dark ink.
-        row_cov = mask.mean(axis=1)
-        col_cov = mask.mean(axis=0)
-        faint_rows = (row_cov > 0.55) & (np.median(gray, axis=1) > 155)
-        faint_cols = (col_cov > 0.55) & (np.median(gray, axis=0) > 155)
+        # Medians are needed only for rows and columns passing the coverage
+        # threshold. Evaluate both against the unmodified mask.
+        faint_rows = mask.mean(axis=1) > .55
+        faint_cols = mask.mean(axis=0) > .55
+        if faint_rows.any():
+            faint_rows[faint_rows] = np.median(gray[faint_rows], axis=1) > 155
+        if faint_cols.any():
+            faint_cols[faint_cols] = np.median(gray[:, faint_cols], axis=0) > 155
         if faint_rows.any():
             mask[faint_rows, :] &= gray[faint_rows, :] < 115
         if faint_cols.any():
@@ -455,6 +459,7 @@ def validate_and_refine_crop(
     max_pad_norm: float = 28.0,
     min_ink_ratio: float = 0.002,
     max_area_ratio: float = 0.90,
+    _mask=None,
 ) -> tuple[Optional[NormBox], tuple[float, float], bool, list[str]]:
     """Validate crop coordinates against source pixels, safely expanding clipped edges."""
     warnings: list[str] = []
@@ -468,7 +473,7 @@ def validate_and_refine_crop(
         warnings.append("Figure crop covers almost the entire page; flagged for review.")
         return clean, (0.0, 0.0), True, warnings
 
-    mask = _ink_mask(image, suppress_grid=True)
+    mask = _ink_mask(image, suppress_grid=True) if _mask is None else _mask
     h, w = mask.shape
     cx0, cy0, cx1, cy1 = clean
 
@@ -1306,9 +1311,9 @@ def _attach_raster_axis_labels(
     return expanded
 
 
-def _detect_graphic_candidates_raster(image: Image.Image) -> list[dict[str, Any]]:
+def _detect_graphic_candidates_raster(image: Image.Image, *, _mask=None) -> list[dict[str, Any]]:
     """Deterministically detect graphic/plot/diagram clusters on a scanned or handwritten page."""
-    mask = _ink_mask(image, suppress_grid=True)
+    mask = _ink_mask(image, suppress_grid=True) if _mask is None else _mask
     h, w = mask.shape
     if h < 80 or w < 80 or mask.mean() < 0.001:
         return []
@@ -1612,14 +1617,20 @@ def _pair_markers_with_candidates(
     return results
 
 
-def _render_pdf_page_image(pdf_doc: pdfium.PdfDocument, page_num: int, dpi: int = 200) -> Image.Image:
+def _render_pdf_page_image(pdf_doc: pdfium.PdfDocument, page_num: int, dpi: int = 200,
+                           *, classify=False) -> Image.Image:
     page = pdf_doc[page_num - 1]
     try:
+        if classify:
+            info = (int(page.get_rotation()) % 360, is_digital_page(page))
         w_pt, h_pt = page.get_size()
         scale = max(0.25, min(dpi / 72.0, (4_200_000 / max(1.0, w_pt * h_pt)) ** 0.5))
         bmp = page.render(scale=scale, draw_annots=True)
         try:
-            return bmp.to_pil().convert("RGB")
+            image = bmp.to_pil().convert("RGB")
+            if classify:
+                image.info["notebook_page"] = info
+            return image
         finally:
             bmp.close()
     finally:
@@ -1671,6 +1682,7 @@ def resolve_page_figures(
     pdf_doc: Optional[pdfium.PdfDocument] = None,
     page_image: Optional[Image.Image] = None,
     mode: str = "auto",
+    _page_info=None,
     overrides: Optional[dict] = None,
     vision_fallback: Optional[Callable[[int, Image.Image, FigureMarker], Optional[NormBox]]] = None,
 ) -> tuple[list[ResolvedFigure], list[str]]:
@@ -1720,7 +1732,9 @@ def resolve_page_figures(
     owned_img: Optional[Image.Image] = None
     rot = 0
     digital = False
-    if pdf_doc is not None:
+    if _page_info is not None:
+        rot, digital = _page_info
+    elif pdf_doc is not None:
         p = pdf_doc[page_num - 1]
         try:
             rot = int(p.get_rotation()) % 360
@@ -1735,6 +1749,7 @@ def resolve_page_figures(
             page_image = owned_img
         return page_image
 
+    mask = None
     digital_candidates: Optional[list[dict[str, Any]]] = None
     raster_candidates: Optional[list[dict[str, Any]]] = None
 
@@ -1763,7 +1778,8 @@ def resolve_page_figures(
             if len(paired_boxes) < len(unboxed_indices) and mode in ("auto", "deterministic"):
                 img = get_page_image()
                 if img is not None:
-                    raster_candidates = _detect_graphic_candidates_raster(img)
+                    mask = _ink_mask(img)
+                    raster_candidates = _detect_graphic_candidates_raster(img, _mask=mask)
                     remaining_idx = [i for i in unboxed_indices if i not in paired_boxes or paired_boxes[i][0] is None]
                     remaining = [markers[i] for i in remaining_idx]
                     for ui, (_, box, conf, unc) in zip(remaining_idx, _pair_markers_with_candidates(remaining, raster_candidates)):
@@ -1810,8 +1826,10 @@ def resolve_page_figures(
             if raw_box is not None and img is not None:
                 pad_base = 0.0 if manual else 6.0 if source_kind == "digital" else 12.0
                 pad_max = 0.0 if manual else 12.0 if source_kind == "digital" else 28.0
+                if mask is None or vision_fallback is not None:
+                    mask = _ink_mask(img)
                 refined_box, pad_used, crop_unc, crop_warn = validate_and_refine_crop(
-                    img, raw_box, base_pad_norm=pad_base, max_pad_norm=pad_max
+                    img, raw_box, base_pad_norm=pad_base, max_pad_norm=pad_max, _mask=mask
                 )
                 fig_warnings.extend(crop_warn)
                 uncertain = uncertain or crop_unc

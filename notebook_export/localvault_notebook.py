@@ -3,6 +3,7 @@ import argparse
 from contextlib import ExitStack, closing
 from collections import Counter
 from dataclasses import dataclass, field
+from functools import partial
 import html
 import json
 from pathlib import Path
@@ -179,6 +180,7 @@ def _save_deduplicated_source_page(
     *,
     doc=None,
     page_images: Optional[dict[int, Path]] = None,
+    rasters=None,
 ) -> Path:
     """Save `assets/source-p{page_num}.png` at most once per page."""
     assets_dir.mkdir(parents=True, exist_ok=True)
@@ -192,7 +194,8 @@ def _save_deduplicated_source_page(
             tmp.replace(dest)
         return dest
     if doc is not None:
-        with closing(doc[page_num - 1]) as source_page, render(source_page, edge=3328) as image:
+        from .page_rasters import produce
+        with (rasters.image(doc, page_num, "snapshot") if rasters else produce(doc, page_num, "snapshot")) as image:
             tmp = dest.with_suffix(".png.tmp")
             image.save(tmp, format="PNG")
             tmp.replace(dest)
@@ -814,6 +817,7 @@ def build_sources(
     decisions=None,
     placement_source=None,
     source_hash=None,
+    rasters=None,
     units=None,
     vision_fallback=None,
 ):
@@ -838,10 +842,15 @@ def build_sources(
     body_tex = []
     active = {}
     appendix_pages = []
+    save_snapshot = partial(_save_deduplicated_source_page, rasters=rasters)
     first_page_num = next(iter(pages), None)
 
-    for n, entry in pages.items():
+    for position, (n, entry) in enumerate(pages.items(), 1):
         config.check_cancelled()
+        if len(pages) > 1 and (position == 1 or position % 5 == 0 or position == len(pages)):
+            print(console.info(f"Preparing notebook page {position}/{len(pages)} (source {n})"), flush=True)
+        if rasters:
+            rasters.advance()
         marker_start = len(body_tex)
         page_outline = outline.get(n, {})
         heading_emitted = False
@@ -885,7 +894,7 @@ def build_sources(
                 atomic_write_text(folder / f"corrected-{n}.md", raw, newline="")
             snapshot = None
             if accuracy != "fast" or action == "original":
-                snapshot = _save_deduplicated_source_page(
+                snapshot = save_snapshot(
                     folder / "assets", n, doc=doc, page_images=None if doc is not None else page_images)
 
             base_level = 3 if "subsection" in active else 2 if "section" in active else 1
@@ -896,15 +905,21 @@ def build_sources(
 
             if markers:
                 owned_img = None
+                page_info = None
                 try:
                     if (accuracy == "fast" or doc is None) and page_images and n in page_images and Path(page_images[n]).is_file():
                         owned_img = Image.open(page_images[n]).convert("RGB")
+                    elif rasters:
+                        owned_img = rasters.image(doc, n, "figure")
+                        # Never trust metadata from external page images.
+                        page_info = owned_img.info.pop("notebook_page", None)
                     resolved_figs, fig_warnings = figs_api.resolve_page_figures(
                         n,
                         markers,
                         folder / "assets",
                         pdf_doc=doc,
                         page_image=owned_img,
+                        _page_info=page_info,
                         mode=figure_mode,
                         overrides=figure_overrides,
                         vision_fallback=vision_fallback if figure_fallback == "vision" else None,
@@ -925,7 +940,7 @@ def build_sources(
                           and figure_mode in ("auto", "deterministic") else [])
             expanded, joined, ambiguous = [], [], []
             if placements:
-                snapshot = _save_deduplicated_source_page(folder/"assets", n, doc=doc)
+                snapshot = save_snapshot(folder/"assets", n, doc=doc)
                 expanded = checks.retain_placements(resolved_figs, placements, snapshot)
                 context = checks.shared_placement_band(resolved_figs, snapshot)
                 ambiguous = [{"figures":[f.figure_id for f in resolved_figs],
@@ -962,7 +977,7 @@ def build_sources(
                         figure.appendix_caption = True
                 if (len(markers) == len(resolved_figs) == 2 and any(f.appendix_caption for f in resolved_figs)
                         and not entry.get("digital") and not ambiguous):
-                    source_image = _save_deduplicated_source_page(folder/"assets", n, doc=doc)
+                    source_image = save_snapshot(folder/"assets", n, doc=doc)
                     ambiguous = checks.ambiguous_pair_context(resolved_figs, markers, cleaned_md, source_image)
             assets = [dict(f.to_dict(), width_fraction=figure_widths.get(f.figure_id)) for f in resolved_figs]
             if figure_report is not None and assets:
@@ -984,8 +999,8 @@ def build_sources(
                     if accuracy != "fast":
                         evidence.retain_unverified(reference, audit, folder/"evidence", n)
             elif doc is not None:
-                with closing(doc[n-1]) as pdfpage, evidence.crop_page(
-                        pdfpage, [0,0,1000,1000], limit=1_440_000, dpi=150) as reference:
+                from .page_rasters import produce
+                with (rasters.image(doc, n, "coverage") if rasters else produce(doc, n, "coverage")) as reference:
                     audit["coverage"] = evidence.coverage_map(reference, raw, assets, details, readings)
             if details:
                 audit["detail_comparison"] = checks.compare_readings(raw, details)
@@ -1035,7 +1050,7 @@ def build_sources(
             hold = no_content or action == "original" or (action not in ("accept", "edit") and (
                 accuracy == "fidelity-first" or audit["numeric_table"] or audit["chart_table"] or audit["repeated_blocks"]))
             if hold and snapshot is None and (doc is not None or (page_images and n in page_images)):
-                snapshot = _save_deduplicated_source_page(
+                snapshot = save_snapshot(
                     folder / "assets", n, doc=doc, page_images=None if doc is not None else page_images)
             if hold and not snapshot:
                 raise ValueError(f"Page {n} needs the original PDF for safe rendering. Supply the PDF with --from-cache.")
@@ -1056,7 +1071,7 @@ def build_sources(
                 body_md.append(f"![Original page {n}](assets/source-p{n}.png)")
                 continue
             if not snapshot and doc is not None and (audit["notation_risks"] or caption_checks):
-                snapshot = _save_deduplicated_source_page(folder / "assets", n, doc=doc)
+                snapshot = save_snapshot(folder / "assets", n, doc=doc)
             if snapshot and n not in appendix_pages:
                 appendix_pages.append(n)
                 body_tex.append(rf"\hyperlink{{appendix-p{n}}}{{Compare original page {n}}}\par")
@@ -1073,7 +1088,7 @@ def build_sources(
                 if n not in appendix_pages:
                     appendix_pages.append(n)
                 try:
-                    _save_deduplicated_source_page(folder / "assets", n, doc=doc, page_images=page_images)
+                    save_snapshot(folder / "assets", n, doc=doc, page_images=page_images)
                 except FileNotFoundError as exc:
                     entry["warnings"].append(str(exc))
 
@@ -1081,7 +1096,7 @@ def build_sources(
                 if n not in appendix_pages:
                     appendix_pages.append(n)
                 try:
-                    _save_deduplicated_source_page(folder / "assets", n, doc=doc, page_images=page_images)
+                    save_snapshot(folder / "assets", n, doc=doc, page_images=page_images)
                 except FileNotFoundError as exc:
                     entry["warnings"].append(str(exc))
 
@@ -1162,7 +1177,7 @@ def build_sources(
                         if n not in appendix_pages:
                             appendix_pages.append(n)
                         try:
-                            _save_deduplicated_source_page(folder / "assets", n, doc=doc, page_images=page_images)
+                            save_snapshot(folder / "assets", n, doc=doc, page_images=page_images)
                             asset_rel = f"assets/source-p{n}.png"
                         except FileNotFoundError:
                             asset_rel = ""
@@ -1220,7 +1235,7 @@ def build_sources(
             if idx and not flow_sources:
                 body_tex.append(r"\clearpage")
             try:
-                _save_deduplicated_source_page(folder / "assets", n, doc=doc, page_images=page_images)
+                save_snapshot(folder / "assets", n, doc=doc, page_images=page_images)
             except FileNotFoundError:
                 pass
             if paired_sources:
@@ -1426,6 +1441,7 @@ def _stage_compile_and_publish(
     accuracy="fast",
     units=None,
     decisions=None,
+    prefetch=False,
 ) -> int:
     """Stage sources, compile LaTeX, render optional previews, and publish atomically."""
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -1448,6 +1464,13 @@ def _stage_compile_and_publish(
         if source_check and (accuracy != "fast" or any(p.get("raw_markdown", "").count("![") >= 2 for p in pages.values())):
             import pymupdf
             placement_source = readers.enter_context(pymupdf.open(source_check[0]))
+        from .page_rasters import RasterCache
+        rasters = None
+        if source_check and any("raw_markdown" in p for p in pages.values()):
+            rasters = RasterCache.open(config.NOTEBOOK_OUTPUT/".localvault_cache", Path(temp),
+                                       source_check[1], doc, readers)
+            if rasters and prefetch:
+                rasters.prefetch(readers, source_check, pages, accuracy, page_images)
         tex = build_sources(
             folder,
             title,
@@ -1464,14 +1487,18 @@ def _stage_compile_and_publish(
             decisions=decisions,
             placement_source=placement_source,
             source_hash=source_check[1] if source_check else None,
+            rasters=rasters,
             units=units,
             figure_report=fig_report,
             figure_overrides=edits,
             vision_fallback=vision_fallback,
         )
+        if rasters:
+            rasters.stop()
         if accuracy != "fast":
             from .equation_review import previews
             config.check_cancelled()
+            print(console.info("Generating equation previews."), flush=True)
             previews(folder, pages, doc)
         if edits:
             ids = [f["figure_id"] for group in fig_report.values() for f in group]
@@ -1485,6 +1512,7 @@ def _stage_compile_and_publish(
             themes_api.export_editable_template(folder, resolved_theme, template_path=template_path)
         warnings: list[str] = []
         try:
+            print(console.info("Compiling notebook and checking pagination."), flush=True)
             count = compile_book(folder, tex, warnings)
         except (ValueError, RuntimeError, subprocess.TimeoutExpired):
             diag_dir.mkdir(parents=True, exist_ok=True)
@@ -1499,6 +1527,8 @@ def _stage_compile_and_publish(
             src_path, expected_digest = source_check
             if compute_content_hash(src_path) != expected_digest:
                 raise RuntimeError("Source changed during export. Rerun with the updated PDF.")
+        if rasters:
+            rasters.commit()
         if preview_pages:
             _render_preview_pages(folder / "notebook.pdf", folder / "preview", preview_pages, count)
         flags = review_flags(pages, fig_report, (folder / "notebook.tex").read_text(encoding="utf-8"))
@@ -1582,6 +1612,7 @@ def build(
     independent=False,
     retry_region=None,
     adaptive_regions=False,
+    prefetch=False,
     plan=False,
 ):
     config.check_cancelled()
@@ -1651,6 +1682,7 @@ def build(
                 doc = stack.enter_context(pdfium.PdfDocument(cached.source_pdf))
                 doc.init_forms()
             _stage_compile_and_publish(
+                prefetch=prefetch,
                 destination=destination,
                 title=cached.title,
                 accuracy=accuracy,
@@ -1790,6 +1822,7 @@ def build(
             config.check_cancelled()
             engine_meta = spec if effective_engine == "ocria" else {"digital": True}
             _stage_compile_and_publish(
+                prefetch=prefetch,
                 destination=destination,
                 title=source.stem,
                 accuracy=accuracy,
@@ -1944,6 +1977,7 @@ def main():
             independent=args.independent,
             retry_region=args.retry_region,
             adaptive_regions=args.adaptive_regions,
+            prefetch=True,
         )
     except KeyboardInterrupt:
         parser.exit(130, "Interrupted. Rerun to resume from cached pages.\n")

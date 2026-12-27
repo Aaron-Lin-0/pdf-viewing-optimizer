@@ -234,7 +234,12 @@ def layers(page, image, regions, folder, n):
     gray = Image.new("RGB", size, "white")
     pens = (ImageDraw.Draw(ink), ImageDraw.Draw(color))
 
+    identity = tuple(rot) == (1, 0, 0, 1, 0, 0)
+
     def point(xy):
+        # get_cdrawings supplies PDF coordinates already at MuPDF precision.
+        if identity:
+            return round(xy[0]*sx), round(xy[1]*sy)
         p = pymupdf.Point(xy)*rot
         return round(p.x*sx), round(p.y*sy)
 
@@ -252,6 +257,7 @@ def layers(page, image, regions, folder, n):
 
     path = folder/f"paths-{n}.jsonl.gz"
     count = chromatic = 0
+    encode = json.JSONEncoder(separators=(",", ":"), default=list).encode
     with gzip.open(path, "xt", encoding="utf8", compresslevel=2) as stream:
         for obj in page.get_cdrawings():
             if count % 2048 == 0:
@@ -261,8 +267,7 @@ def layers(page, image, regions, folder, n):
                 continue
             width = obj.get("width") or 1
             colored = len(rgb) == 3 and max(rgb)-min(rgb) > .16
-            stream.write(json.dumps({k: obj.get(k) for k in ("seqno", "items", "color", "fill", "width", "layer")},
-                                    separators=(",", ":"), default=list)+"\n")
+            stream.write(encode({k: obj.get(k) for k in ("seqno", "items", "color", "fill", "width", "layer")})+"\n")
             count += 1
             chromatic += int(colored)
             for part in obj["items"]:
