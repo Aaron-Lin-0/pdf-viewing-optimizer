@@ -281,6 +281,24 @@ For precise correction, copy the source SHA-256 and current figure IDs from revi
 Pass --figure-overrides edits.json on the OCRia/digital rerender. Bounds are left, top, right, bottom on the displayed page scaled 0–1000; manual boxes get no extra padding. Blank/uncertain crops retain fallback context. Unknown IDs, hash mismatches and invalid values are rejected. Raw OCR is unchanged; applied corrections are reported. Appendix-only mode does not accept edits. Use theme figure_width_overrides for size only.
 
 
+## Offline matched OCRia benchmark
+
+Use `tools/ocria_matched.py` for a private comparison separate from notebook production. This is a protocol for six frozen two-page batches and three arms. It requires the existing local OCRia runtime and original inputs. No corpus ships in the package.
+
+~~~powershell
+& ".\.venv\Scripts\python.exe" tools/ocria_matched.py --manifest manifest.json --sources sources.json --output new-plan
+~~~
+
+The default command runs offline. It checks model and prompt files, server identity, source and reference hashes, full and crop PNGs, and all six permutations of the arm order. It reproduces the archived full and regional pixels from the PDFs. It prepares one larger input per source page and prints the SHA-256 of the resulting plan. A plan is neither a prediction nor an accuracy measurement.
+
+- `sources.json` maps each ID in the manifest's `sources` and `controls` objects to an original PDF path. Those manifest objects map IDs to SHA-256 digests.
+- `input_folder` identifies the archived run. Its parent contains `reference-frozen.json` with a `references` list of document ID `doc`, one-based page `p`, displayed 0–1000 region `box` and source grading items. The manifest pins `reference_sha`. Archive images are stored under `ID-pN/full/input.png` and `ID-pN/crop/input.png`.
+- `batches` contains six objects with an `order` array and two `items`, each with `page` (ID-pN), `full_sha256` and `crop_sha256`. `spec` must match the notebook's two-slot MTP4 profile. A uses the original prompt and full PNG. B substitutes `replacement` for the chart section up to the Images heading and checks `variant_B_sha256`. C changes only the pixel budget from 4.1 to 5.12 million. No extra controls run without separate frozen grading targets.
+
+Only an explicitly authorized live comparison should use the same command with `--live PLAN_SHA256` and the original plan folder. This starts local inference. Repeating that command resumes unreserved work. Each page and arm gets one exclusive reservation. Errors and interrupted reservations count as losses, even if no answer arrived. Do not delete reservations to retry. Preserve the manifest, original plan, inputs, server logs, session boundaries and all predictions. Sessions without a final identity check need investigation. Partial batches are unsuitable for throughput comparisons.
+
+HTTP and full request times use a monotonic nanosecond clock. Batch time includes both workers and result writes. GPU samples are live-only and report device-wide memory and temperature when available. Missing telemetry means unknown usage. Grade the saved raw answers against the frozen key, blind to the arm, recording math, prose, descriptions, omissions and invented content separately. A successful stop is not a passing grade.
+
 ## Public theme samples
 
 - [classic-monograph](../examples/notebook-themes/classic-monograph.pdf)

@@ -325,11 +325,11 @@ def preflight_ocria(*, localize_figures=False):
     return ocria_spec(localize_figures=localize_figures)
 
 
-def provider_image(page):
+def provider_image(page, *, pixel_budget=4_100_000):
     """Render with annotations at 300 DPI, then apply LlamaIndex's benchmark pixel budget."""
     with closing(page.render(scale=300/72, draw_annots=True)) as bitmap:
         image = bitmap.to_pil().convert("RGB")
-    scale = min(1., (4_100_000/(image.width*image.height))**0.5)
+    scale = min(1., (pixel_budget/(image.width*image.height))**0.5)
     if scale == 1:
         return image
     with image:
