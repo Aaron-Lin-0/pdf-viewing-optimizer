@@ -869,6 +869,7 @@ def build_sources(
                 body_md.extend([f'<a id="{key}-{n}"></a>', "#" * level + " " + name])
                 heading_emitted = True
 
+        before_marker = len(body_tex)
         if not heading_emitted and n != first_page_num and getattr(resolved_theme, "columns", 1) == 1:
             body_tex.append(r"\Needspace{11\baselineskip}" if accuracy != "fast" else r"\Needspace{4\baselineskip}")
         body_tex.append(rf"\sourcemarker{{{n}}}\nopagebreak")
@@ -1019,6 +1020,11 @@ def build_sources(
                 raise ValueError(f"Page {n} needs the original PDF for safe rendering. Supply the PDF with --from-cache.")
             audit["presentation"] = "original" if hold else "transcription"
             if hold:
+                if (not heading_emitted and not template_path and not resolved_theme.native_defaults
+                        and resolved_theme.columns == 1 and not layout_aware):
+                    body_tex[before_marker:] = [rf"\lvsourceblock{{{n}}}{{assets/source-p{n}.png}}"]
+                    body_md.append(f"![Original page {n}](assets/source-p{n}.png)")
+                    continue
                 if n != first_page_num:
                     body_tex.insert(marker_start, r"\Needspace{.91\textheight}")
                 height = ".57" if "chapter" in page_outline else ".75"
@@ -1066,6 +1072,7 @@ def build_sources(
                 figure_markers=markers,
                 resolved_figures=resolved_figs if markers else None,
                 figure_widths=figure_widths,
+                layout=not resolved_theme.native_defaults and not template_path,
             )
             if "chapter" not in active and "section" not in active:
                 for cmd in ("section", "subsection", "subsubsection"):
@@ -1168,17 +1175,26 @@ def build_sources(
         dedup_appendix = list(dict.fromkeys(appendix_pages))
         body_tex.extend([r"\appendix", r"\chapter{Original source pages}"])
         body_md.append("## Appendix: Original Source Pages")
+        # Permit multiple short snapshots per column at their existing size.
+        # Keep native and user templates on their established pagination path.
+        flow_sources = not resolved_theme.native_defaults and not template_path
         for idx, n in enumerate(dedup_appendix):
-            if idx:
+            if idx and not flow_sources:
                 body_tex.append(r"\clearpage")
             try:
                 _save_deduplicated_source_page(folder / "assets", n, doc=doc, page_images=page_images)
             except FileNotFoundError:
                 pass
+            if flow_sources:
+                # A real TeX box includes the link, scaled image and line depth.
+                # The page builder can only break between complete source blocks.
+                body_tex.append(r"\par\addvspace{\baselineskip}\noindent\begin{minipage}{\linewidth}")
             body_tex.extend([
                 rf"\hypertarget{{appendix-p{n}}}{{}}\hyperlink{{source-{n}}}{{Back to source page {n}}}\par",
                 rf"\includegraphics[width=\linewidth,height=.8\textheight,keepaspectratio]{{assets/source-p{n}.png}}",
             ])
+            if flow_sources:
+                body_tex.append(r"\end{minipage}\par")
             body_md.append(f"- [Source page {n}](assets/source-p{n}.png)")
 
     atomic_write_text(folder / "notebook.md", "\n".join(md) + "\n\n" + "\n\n".join(body_md) + "\n")

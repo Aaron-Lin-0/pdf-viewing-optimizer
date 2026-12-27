@@ -146,6 +146,35 @@ class NotebookRenderingTests(unittest.TestCase):
         self.assertFalse(list(self.root.rglob("partial.png")))
         self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), sha)
 
+    @unittest.skipUnless(shutil.which("pandoc"), "Pandoc required")
+    def test_matrix_layout_preserves_headings_and_mixed_prose(self):
+        expr = r"\begin{bmatrix}1&0\\\vdots&\ddots\end{bmatrix}"
+        inline = "$"+expr+"$"
+        warnings = []
+        self.assertIn(r"\formula{"+expr+"}", renderer.convert("Where: "+inline, warnings, layout=True))
+        self.assertIn(r"\begin{minipage}{\linewidth}Where:\formula", renderer.convert(
+            "Where: "+inline, warnings, layout=True))
+        for text in ("Use "+inline+" here.", "# "+inline, "Caption "+inline):
+            self.assertNotIn(r"\formula{", renderer.convert(text, warnings, layout=True))
+        self.assertNotIn(r"\formula{", renderer.convert(inline, warnings))
+        self.assertEqual(warnings, [])
+        self.assertIsNone(renderer.latex("math", r"\vdots\input{secret}"))
+
+    def test_short_source_blocks_retain_full_linked_assets(self):
+        from notebook_export import localvault_notebook_themes as themes
+        for name in ("times-academic", "none"):
+            folder = self.root/name
+            folder.mkdir()
+            pages = {n:dict(raw_markdown="Draft", warnings=[]) for n in (1,2)}
+            images = {n:self._make_diagram_png(folder/f"{n}.png",size=(720,180)) for n in pages}
+            tex = nb.build_sources(folder,"Sample",pages,{},theme=themes.load_theme(name),
+                                   page_images=images,accuracy="fidelity-first")
+            for n in pages:
+                self.assertEqual((folder/f"source-{n}.md").read_text(), "Draft")
+                self.assertIn(f"assets/source-p{n}.png",tex)
+            self.assertEqual(r"\lvsourceblock{2}" in tex, name!="none")
+            self.assertEqual(r"\Needspace{.91\textheight}" in tex, name=="none")
+
     def test_selectable_font_presets(self):
         from notebook_export import localvault_notebook_themes as themes
         self.assertEqual(set(themes.BUILTIN_THEMES), {

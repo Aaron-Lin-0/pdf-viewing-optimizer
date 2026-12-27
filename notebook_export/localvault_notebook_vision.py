@@ -24,7 +24,7 @@ ll gg boxed therefore because nearrow searrow nwarrow swarrow ell intlimits limi
 longrightarrow Longrightarrow leftrightarrow Leftrightarrow rightleftharpoons mapsto
 mathrm operatorname mathsf mathrm bigg Bigg bigl bigr Bigl Bigr langle rangle
 cdotp perp parallel varepsilon varphi subseteq sim simeq cong
-implies downarrow uparrow binom dots cdots ldots leftarrow neq mid prod overrightarrow frac dfrac tfrac sqrt overline underline hat bar vec dot ddot tilde widehat widetilde
+implies downarrow uparrow binom dots cdots ldots vdots ddots star leftarrow neq mid prod overrightarrow frac dfrac tfrac sqrt overline underline hat bar vec dot ddot tilde widehat widetilde
 sin cos tan cot sec csc arcsin arccos arctan sinh cosh tanh log ln exp lim min max
 sum prod int iint iiint oint partial nabla infty cdot times div pm mp circ angle
 le leq ge geq approx equiv ne neq sim propto to rightarrow leftarrow Rightarrow

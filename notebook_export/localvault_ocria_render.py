@@ -290,7 +290,37 @@ def _figure_pair(text, markers, figures, widths, cursor):
     return start, r"\par\noindent " + r"\hfill".join(blocks) + r"\par"
 
 
-def convert(markdown, warnings, *, figure_markers=None, resolved_figures=None, figure_widths=None):
+def _layout_matrix_paragraphs(document, protected, matrices):
+    """Promote standalone matrix tokens, never cell content, headings or prose."""
+    for block in document["blocks"]:
+        if block["t"] != "Para":
+            continue
+        items = block["c"]
+        if not items or items[-1]["t"] != "Str":
+            continue
+        key = items[-1]["c"]
+        if key not in matrices:
+            continue
+        label = items[:-1]
+        if label:
+            if (len(label) > 8 or label[-1]["t"] != "Space" or len(label) < 2
+                    or not all(item["t"] in ("Str", "Space") for item in label)
+                    or not label[-2].get("c", "").endswith(":")
+                    or any(item.get("c") in protected for item in label)):
+                continue
+        display = r"\formula{" + matrices[key] + "}"
+        if label and matrices[key].count(r"\\") <= 6 and len(matrices[key]) <= 600:
+            # Keep short plain labels with their display. Escape label text as
+            # data rather than inserting arbitrary Pandoc tokens into TeX.
+            title = " ".join(item["c"] for item in label if item["t"] == "Str")
+            if len(title) <= 48:
+                display = (r"\par\noindent\begin{minipage}{\linewidth}" + escape_latex_text(title)
+                           + display + r"\end{minipage}\par")
+                block["c"] = [items[-1]]
+        protected[key] = display
+
+
+def convert(markdown, warnings, *, figure_markers=None, resolved_figures=None, figure_widths=None, layout=False):
     """Let Pandoc handle prose and tables. Only insert TeX built by the local math guard."""
     protected = {}
     prefix = "LVNotebookFragment"
@@ -341,6 +371,8 @@ def convert(markdown, warnings, *, figure_markers=None, resolved_figures=None, f
 
     text = _preprocess_line_breaks(text)
 
+    matrices = {}
+
     def math_span(match):
         display = match[1] is not None
         value = (match[1] or match[2]).strip()
@@ -356,7 +388,10 @@ def convert(markdown, warnings, *, figure_markers=None, resolved_figures=None, f
         body = safe[len(r"\(\displaystyle "):-2]
         if display:
             return "\n\n" + protect(r"\formula{" + body + "}") + "\n\n"
-        return protect(r"\(" + body + r"\)")
+        key = protect(r"\(" + body + r"\)")
+        if layout and re.search(r"\\begin\{(?:[bpv]?matrix|cases|aligned)\}", body):
+            matrices[key] = body
+        return key
 
     def code(match):
         # Preserve Mermaid/code source as inert, escaped code, never executable markup.
@@ -377,10 +412,13 @@ def convert(markdown, warnings, *, figure_markers=None, resolved_figures=None, f
         return "\n\n" + protect(clamp_latex_tables(_run_pandoc(source, reader="html"))) + "\n\n"
 
     text = TABLE.sub(table, text)
-    tex = _run_pandoc(
-        text,
-        reader="markdown-raw_tex-raw_attribute-auto_identifiers-latex_macros-tex_math_dollars-yaml_metadata_block",
-    )
+    reader = "markdown-raw_tex-raw_attribute-auto_identifiers-latex_macros-tex_math_dollars-yaml_metadata_block"
+    if matrices:
+        document = json.loads(_run_pandoc(text, reader=reader, writer="json"))
+        _layout_matrix_paragraphs(document, protected, matrices)
+        tex = _run_pandoc(json.dumps(document), reader="json")
+    else:
+        tex = _run_pandoc(text, reader=reader)
     tex = clamp_latex_tables(tex)
     tex = _guard_headings_and_annotations(tex)
     for token, value in reversed(protected.items()):
@@ -393,7 +431,8 @@ def convert(markdown, warnings, *, figure_markers=None, resolved_figures=None, f
     return tex
 
 
-def render_page(raw, titles, warnings, *, base_level=1, figure_markers=None, resolved_figures=None, figure_widths=None):
+def render_page(raw, titles, warnings, *, base_level=1, figure_markers=None, resolved_figures=None, figure_widths=None,
+                layout=False):
     cleaned_md = clean(raw, titles, base_level=base_level)
     page_md = render_page_markdown(
         cleaned_md,
@@ -407,6 +446,7 @@ def render_page(raw, titles, warnings, *, base_level=1, figure_markers=None, res
             figure_markers=figure_markers,
             resolved_figures=resolved_figures,
             figure_widths=figure_widths,
+            layout=layout,
         )
         if not result.strip() and cleaned_md.strip():
             raise ValueError("Empty Pandoc output")

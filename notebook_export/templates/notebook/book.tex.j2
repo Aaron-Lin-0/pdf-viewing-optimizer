@@ -457,38 +457,61 @@
   \endgroup
 }
 
-<# \formula{math}: Needspace + centered bounded display formula (auto-wide in multicols) #>
-<% if use_outer_multicol %>
+<# Unheaded, single-column source facsimiles. Allow at most 6% reduction
+   of the natural bounded image. Do not shrink a tall page into a short gap. #>
+\newsavebox{\lv@sourcebox}
+\newcommand{\lvsourceblock}[2]{%
+  % Give TeX a legal break before querying page totals after a boxed caption.
+  \par\penalty0\vskip4pt\relax
+  \sbox{\lv@sourcebox}{\includegraphics[width=\linewidth,height=.75\textheight,keepaspectratio]{#2}}%
+  \begingroup
+  \dimen@=\dimexpr\pagegoal-\pagetotal-3\baselineskip\relax
+  \ifdim\dimen@<.94\ht\lv@sourcebox
+    \dimen@=\ht\lv@sourcebox
+  \fi
+  \edef\lv@sourceheight{\the\dimen@}%
+  \noindent\begin{minipage}{\linewidth}%
+    \hypertarget{source-#1}{}\textbf{Source p.~#1. Original shown.} Review the draft separately.\par
+    \noindent\adjustbox{max totalheight=\lv@sourceheight}{\usebox{\lv@sourcebox}}%
+  \end{minipage}\par
+  \endgroup
+}
+
+<# Keep headings attached. Measure each display after its width constraint. #>
 \newsavebox{\lv@eqbox}
+\newcommand{\lv@display}[1]{%
+  \sbox{\lv@eqbox}{\adjustbox{max width=\linewidth}{\(\displaystyle #1\)}}%
+  \if@nobreak\else\ifinner\else
+    \Needspace{\dimexpr\ht\lv@eqbox+\dp\lv@eqbox+\baselineskip\relax}%
+  \fi\fi
+  \noindent\makebox[\linewidth][c]{\usebox{\lv@eqbox}}%
+}
+<% if use_outer_multicol %>
 \newcommand{\formula}[1]{%
-  \par\addvspace{<< theme.formula_vspace >>}%
+  \par\if@nobreak\else\addvspace{<< theme.formula_vspace >>}\fi%
   \def\lv@mc@name{multicols}%
   \ifx\@currenvir\lv@mc@name
     \sbox{\lv@eqbox}{\(\displaystyle #1\)}%
     \ifdim\wd\lv@eqbox>\linewidth
       \xdef\lv@eq@cols{\the\col@number}%
       \end{multicols}%
-      \Needspace{3\baselineskip}%
-      \noindent\makebox[\linewidth][c]{\adjustbox{max width=\linewidth}{\(\displaystyle #1\)}}%
+      \lv@display{#1}%
       \par\vspace{<< theme.formula_vspace >>}%
       \lv@resume@multicols{\lv@eq@cols}%
     \else
       \noindent\makebox[\linewidth][c]{\usebox{\lv@eqbox}}%
-      \par\addvspace{<< theme.formula_vspace >>}%
+      \par\if@nobreak\else\addvspace{<< theme.formula_vspace >>}\fi%
     \fi
   \else
-    \Needspace{3\baselineskip}%
-    \noindent\makebox[\linewidth][c]{\adjustbox{max width=\linewidth}{\(\displaystyle #1\)}}%
-    \par\addvspace{<< theme.formula_vspace >>}%
+    \lv@display{#1}%
+    \par\if@nobreak\else\addvspace{<< theme.formula_vspace >>}\fi%
   \fi
 }
 <% else %>
 \newcommand{\formula}[1]{%
-  \par\addvspace{<< theme.formula_vspace >>}%
-  \def\lv@mc@name{multicols}%
-  \ifx\@currenvir\lv@mc@name\else\Needspace{3\baselineskip}\fi
-  \noindent\makebox[\linewidth][c]{\adjustbox{max width=\linewidth}{\(\displaystyle #1\)}}%
-  \par\addvspace{<< theme.formula_vspace >>}%
+  \par\if@nobreak\else\addvspace{<< theme.formula_vspace >>}\fi%
+  \lv@display{#1}%
+  \par\if@nobreak\else\addvspace{<< theme.formula_vspace >>}\fi%
 }
 <% endif %>
 
