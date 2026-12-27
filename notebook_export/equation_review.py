@@ -1,5 +1,7 @@
 """Build a private, source-linked set of math previews and structural comparisons."""
-from contextlib import closing
+from contextlib import closing, ExitStack
+from concurrent.futures import ThreadPoolExecutor
+import os
 from difflib import SequenceMatcher
 import re
 import subprocess
@@ -29,7 +31,7 @@ def safe_formula(expr):
     return latex("math", expr)
 
 
-def render_batch(directory, items):
+def _compile_batch(directory, items):
     """Compile validated expressions in bounded batches. Never splice raw OCR into commands."""
     formulae = [safe_formula(item["expression"]) for item in items]
     if not all(formulae):
@@ -39,8 +41,11 @@ def render_batch(directory, items):
     proc = subprocess.run(["xelatex", "-no-shell-escape", "-halt-on-error", "-interaction=nonstopmode",
                            "equations.tex"], cwd=directory, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    if proc.returncode:
-        return False
+    return proc.returncode == 0
+
+
+def render_batch(directory, items):
+    """Read compiled pages only on the calling PDFium thread."""
     with pdfium.PdfDocument(directory/"equations.pdf") as document:
         if len(document) != len(items):
             return False
@@ -116,17 +121,30 @@ def previews(folder, pages, doc):
                 candidates = [r for r in rows if normalize(r["expression"]) == normalize(expr)]
                 if len(candidates) == 1 and len(equations(reading["markdown"])) == 1:
                     candidates[0].setdefault("source_boxes", []).append(reading["bbox"])
-    with tempfile.TemporaryDirectory(dir=evidence) as temp:
-        for start in range(0, len(pending), 32):
-            config.check_cancelled()
-            batch = pending[start:start+32]
+    # Independent XeLaTeX jobs use private directories. Keep at most one
+    # wave on disk and collect results in document order, including failures.
+    workers = min(3, max(1, (os.cpu_count() or 1)//2))
+    for offset in range(0, len(pending), 32*workers):
+        with ExitStack() as stack:
+            jobs = []
+            pool = ThreadPoolExecutor(max_workers=workers)
             try:
-                if not render_batch(Path(temp), batch):
-                    for row in batch:
-                        row["preview_error"] = "Batch did not compile. Compare against the source."
-            except (OSError, subprocess.TimeoutExpired, pdfium.PdfiumError) as exc:
-                for row in batch:
-                    row["preview_error"] = str(exc)
+                for start in range(offset, min(len(pending), offset+32*workers), 32):
+                    config.check_cancelled()
+                    directory = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=evidence)))
+                    batch = pending[start:start+32]
+                    jobs.append((directory, batch, pool.submit(_compile_batch, directory, batch)))
+                for directory, batch, compiled in jobs:
+                    config.check_cancelled()
+                    try:
+                        if not compiled.result() or not render_batch(directory, batch):
+                            for row in batch:
+                                row["preview_error"] = "Batch did not compile. Compare against the source."
+                    except (OSError, subprocess.TimeoutExpired, pdfium.PdfiumError) as exc:
+                        for row in batch:
+                            row["preview_error"] = str(exc)
+            finally:
+                pool.shutdown(wait=True, cancel_futures=True)
     for row in pending:
         if doc is None or not row.get("preview") or len(row.get("source_boxes", [])) != 1:
             continue

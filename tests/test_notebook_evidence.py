@@ -37,6 +37,28 @@ class EvidenceTests(unittest.TestCase):
             self.image = source_evidence.crop_page(page,(0,0,1000,1000),limit=500_000)
         self.addCleanup(self.image.close)
 
+    def test_independent_preview_jobs_keep_page_order_and_failures_local(self):
+        import threading
+        owner = threading.get_ident()
+        rows = [{"equation": n+1, "expression": f"x={n}"} for n in range(70)]
+        pages = {1: {"inspection": {"math_review": rows, "issues": []}}}
+        seen = []
+        def compile_batch(directory, batch):
+            self.assertNotEqual(threading.get_ident(), owner)
+            (directory/"claimed").write_text(str(batch[0]["equation"]))
+            return batch[0]["equation"] != 33
+        def render(directory, batch):
+            self.assertEqual(threading.get_ident(), owner)
+            self.assertEqual((directory/"claimed").read_text(),str(batch[0]["equation"]))
+            seen.append(batch[0]["equation"])
+            return True
+        with patch.object(equation_review,"_compile_batch",side_effect=compile_batch), \
+                patch.object(equation_review,"render_batch",side_effect=render):
+            equation_review.previews(self.root,pages,None)
+        self.assertEqual(seen,[1,65])
+        self.assertEqual([r["equation"] for r in rows if "preview_error" in r],list(range(33,65)))
+        self.assertFalse(list((self.root/"evidence").iterdir()))
+
     def test_path_views_and_coverage(self):
         with pymupdf.open(self.pdf) as doc:
             page = doc[0]

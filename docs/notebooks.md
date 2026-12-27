@@ -27,6 +27,16 @@ Thorough and fidelity-first require a Markdown bundle with the source PDF availa
 
 In live OCRia mode the second pass uses the same local OCRia model, in one slot with the selected MTP, after the main server exits. It reads two overlapping bands along the longer page axis with the original prompt and a separate pixel budget. One ordered inference worker overlaps image preparation with decoding. The same one-slot server can then handle focused crops. The extra readings cost time. A regional reading can split an equation or see it twice. Only distinct normalized equation strings are compared across overlapping bands. No vote or model response replaces the first reading. Missing regions remain reviewable and retryable. Page and region cache keys bind the source, profile and region, with an additional first-draft digest for regions.
 
+### Local rendering and cache behavior
+
+The Windows notebook CLI and desktop worker can prepare page images in separate CPU processes. Each worker verifies the original file digest, opens its own PDFium document and renders at the same resolution as the serial path. At most three workers handle the current page and the next two. PDFium objects never cross process boundaries. A failed worker falls back to the original renderer. Cancellation waits for any active native operations to return.
+
+For a source PDF without forms, the Windows renderer can reuse lossless RGB pixels and the figure page's rotation and digital-page classification. It keeps figure, coverage and appendix images separate. Cache keys include the source SHA-256, page, image purpose, rendering code, PDFium library and runtime versions, plus Windows font metadata. Changes to OCR, decisions, crop overrides and themes are applied after reading the original pixels. Every export reruns crop validation, coverage checks, review decisions, TeX generation, compilation, pagination checks and the final source hash check as applicable. The cache never supplies the finished notebook or the chosen answer to a transcription dispute.
+
+The private file `.localvault_cache/notebook-rgb.sqlite3` under `NOTEBOOK_OUTPUT` has a 256 MiB database limit. Temporary staging and SQLite journaling use additional space during a build. Entries are checked against their key and content digest. Missing, corrupt or unavailable entries fall back to rendering. This cache contains readable source material. With no notebook export running, it can be removed to force fresh rendering, including after changes to fonts installed outside the standard Windows font folders. Keep the separate OCR checkpoints and review bundles. Form PDFs and unsupported environments continue to use the serial source renderer.
+
+Equation previews use independent, bounded XeLaTeX jobs in temporary folders. Results are checked and placed in source order on the calling thread. Failure of one group is recorded on its equations. No equation is replaced. OCRia slots, model settings and the opt-in regional workflow are unchanged.
+
 ### Optional dense-page review
 
 Preview the planned review windows locally without inference.
