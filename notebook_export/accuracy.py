@@ -56,6 +56,27 @@ def equations(text):
     return [m[1] or m[2] for m in MATH.finditer(text) if m[1] or "=" in m[2]]
 
 
+def retry_omissions(selected, attempts):
+    """Compare intact equations only, without treating a failed draft as truth."""
+    from .localvault_ocria_benchmark import MATH
+
+    def formulas(raw):
+        for match in MATH.finditer(raw):
+            expr = (match[1] or match[2]).strip()
+            if expr:
+                yield expr
+
+    seen = {normalize(expr) for expr in formulas(selected)}
+    missing = []
+    for attempt in attempts:
+        for expr in formulas(attempt):
+            key = normalize(expr)
+            if key not in seen:
+                missing.append(expr)
+                seen.add(key)
+    return missing
+
+
 def source_caption(text, marker):
     # A numbered caption from the source is stronger evidence than a generated
     # alt description, though it too is OCR and may contain mistakes.
@@ -64,12 +85,30 @@ def source_caption(text, marker):
     return match[1] if match else None
 
 
+def _radical_contains_equality(expr):
+    """Recognize a top-level equality inside a braced square root, including nested fractions."""
+    radicals = []
+    for match in re.finditer(r"\\sqrt\s*(?:\[[^\]]*\]\s*)?\{|\\.|[{}=]", expr):
+        token = match[0]
+        if token.startswith(r"\sqrt"):
+            radicals.append(True)
+        elif token == "{":
+            radicals.append(False)
+        elif token == "}" and radicals:
+            radicals.pop()
+        elif token == "=" and radicals and radicals[-1]:
+            return True
+    return False
+
+
 def notation_risks(text):
     """Review cues only. Never infer a replacement from a physical identity."""
     issues = []
     for i, value in enumerate(equations(text), 1):
         compact = re.sub(r"\s+|&", "", value)
         prefix = f"Equation {i}: "
+        if _radical_contains_equality(value):
+            issues.append(prefix+"equality inside a square root. Check the radical and its extent against the original.")
         for line in re.split(r"\\\\", compact):
             line = re.sub(r"^\\begin\{(?:aligned|gathered|align\*?)\}", "", line)
             lhs, sep, rhs = line.partition("=")
@@ -125,7 +164,7 @@ def numeric_table(text):
     if re.search(r"\\begin\{(?:longtable|tabular)\}[^\\]*\d", text):
         return True
     for table in re.findall(r"<table\b[^>]*>.*?</table>", text, re.I | re.S):
-        if re.search(r"<td\b[^>]*>\s*[-+−]?(?:\d|\.\d)", table, re.I):
+        if re.search(r"<t[dh]\b[^>]*>\s*(?:\\\(\s*)?[-+−]?(?:\d|\.\d)", table, re.I):
             return True
     return len(re.findall(r"(?m)^[^\n]*\|[ \t]*[-+−]?\d[^\n]*\|", text)) >= 2
 
@@ -321,6 +360,12 @@ def inspect(raw, assets, candidates, readings, digital=False, *, advanced=False,
         issues.append(f"{uncovered} possible graphic region(s) outside the inline crops.")
     for f in assets:
         box = f.get("bbox")
+        if not digital and f.get("source") not in ("manual", "digital"):
+            description = f.get("caption", "")
+            if re.search(r"(?i)\bequation\b|[=≈≠]", description):
+                issues.append(f"{f['figure_id']}: formula in diagram description. Check symbols and vector notation against the original.")
+            if re.search(r"(?i)\b(?:tangent|minimum|maximum|intercept|slope)\b", description):
+                issues.append(f"{f['figure_id']}: graph interpretation in description. Verify against the original.")
         if f.get("uncertain") or f["asset_type"] == "full_page_fallback":
             issues.append(f"Unresolved figure {f['figure_id']}.")
         elif box and f.get("kind") in ("image", "drawing"):

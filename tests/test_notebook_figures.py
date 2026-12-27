@@ -360,6 +360,39 @@ class NotebookFigureTests(unittest.TestCase):
             self.assertLess(res2[0].bbox[0], 150.0)
             self.assertGreater(res2[0].bbox[2], 700.0)
 
+    def test_auto_does_not_trust_a_selectable_header_over_ink_or_a_scan(self):
+        import pymupdf
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"mixed.pdf"
+            with pymupdf.open() as doc:
+                for kind in ("native","annotation","paths","raster","hidden","table"):
+                    page = doc.new_page(width=500,height=700)
+                    page.insert_text((40,40),"A selectable heading and some words")
+                    if kind == "annotation":
+                        page.add_ink_annot([[(40,200),(90,230),(160,190)]])
+                    if kind == "paths":
+                        page.draw_polyline([(50+5*i,180+(i%3)*6) for i in range(25)])
+                        page.set_rotation(90)
+                    if kind == "raster":
+                        pix = pymupdf.Pixmap(pymupdf.csRGB, (0,0,100,100), False)
+                        pix.clear_with(128)
+                        for y in (150,350):
+                            page.insert_image((50,y,300,y+200),pixmap=pix,keep_proportion=False)
+                    if kind == "hidden":
+                        page.insert_text((40,150),"Unreliable invisible OCR",render_mode=3)
+                    if kind == "table":
+                        for y in range(150,500,20):
+                            page.draw_line((40,y),(460,y))
+                doc.save(path)
+            with pdfium.PdfDocument(path) as pdf, pymupdf.open(path) as source:
+                for i, expected in enumerate((False,True,True,True,True,False)):
+                    pg = pdf[i]
+                    try:
+                        self.assertTrue(lf.is_digital_page(pg))
+                        self.assertEqual(bool(lf.auto_ocr_reason(pg,source[i],doc=pdf)),expected,i)
+                    finally:
+                        pg.close()
+
     def test_digital_pdf_clustering_vector_clip_rotations_and_handwriting_rejection(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

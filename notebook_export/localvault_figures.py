@@ -696,6 +696,81 @@ def is_digital_page(page: pdfium.PdfPage) -> bool:
     return True
 
 
+def auto_ocr_reason(page, source_page, *, doc=None):
+    """Check native-text sufficiency separately from vector figure eligibility."""
+    if not is_digital_page(page):
+        return "no reliable native text layer"
+    import pymupdf
+
+    try:
+        if any(True for _ in source_page.annots(types=[pymupdf.PDF_ANNOT_INK, pymupdf.PDF_ANNOT_STAMP])):
+            return "ink or stamp annotations alongside text"
+        visible = 0
+        for span in source_page.get_texttrace():
+            chars = span.get("chars", ())
+            if not chars:
+                continue
+            if span["type"] == 3 or span.get("opacity", 1) <= 0:
+                return "hidden text mixed with selectable material"
+            visible += sum(code > 32 for code, *_ in chars)
+        if not visible:
+            return "no visible text confirmed"
+
+        # A header or footer over a scan, including tiled bitmap pages.
+        # Count placements rather than unique image resource identifiers.
+        area = source_page.rect.get_area()
+        if not area:
+            return "unresolved page bounds"
+        coverage = 0
+        for image in source_page.get_image_info():
+            box = pymupdf.Rect(image["bbox"]) * source_page.rotation_matrix & source_page.rect
+            coverage += box.get_area()/area
+            if coverage >= .20:
+                return "substantial raster content alongside text"
+
+        # Pen exporters can use one complex path or many tiny segments.
+        # Exclude ordinary straight table rules. A complex plot can also
+        # trigger review, so do not infer that these paths are handwriting.
+        marks = 0
+        ink_bounds = []
+        scale = min(source_page.rect.width, source_page.rect.height)
+        for path in source_page.get_cdrawings():
+            if path["type"] not in ("s", "fs") or not path.get("stroke_opacity", 1):
+                continue
+            previous = marks
+            for segment in path["items"]:
+                if segment[0] == "c":
+                    marks += 1
+                elif segment[0] == "l":
+                    a, b = segment[1:3]
+                    dx, dy = abs(a[0]-b[0]), abs(a[1]-b[1])
+                    if min(dx,dy) > 0 and max(dx,dy) < .025*scale:
+                        marks += 1
+            if marks != previous:
+                ink_bounds.append(pymupdf.Rect(path["rect"]) * source_page.rotation_matrix)
+        if marks >= 12:
+            # Do not send a book through OCR for a native, numbered plot.
+            # Require the existing figure detector to cover every suspect
+            # stroke and a selectable caption immediately below that box.
+            targets = []
+            if doc is not None:
+                words = source_page.get_text("words")
+                captions = [pymupdf.Rect(word[:4]) * source_page.rotation_matrix
+                            for word, number in zip(words, words[1:])
+                            if word[4].strip().lower() in ("figure","fig.")
+                            and re.match(r"\d", number[4].strip())]
+                for figure in detect_digital_figures(doc, source_page.number+1):
+                    rect = pymupdf.Rect(figure["bbox"]) * pymupdf.Matrix(
+                        source_page.rect.width/1000, source_page.rect.height/1000)
+                    if any(0 <= c.y0-rect.y1 <= 4*c.height for c in captions):
+                        targets.append(rect)
+            if any(not any(box.contains(ink) for box in targets) for ink in ink_bounds):
+                return "possible vector ink alongside text"
+    except (RuntimeError, ValueError, KeyError, TypeError, IndexError):
+        return "unresolved source geometry"
+    return None
+
+
 def _pdfium_word_boxes(page: pdfium.PdfPage, crop: tuple[float, float, float, float], rot: int) -> list[tuple[NormBox, str]]:
     """Extract word boxes in displayed `0..1000` coordinates via PDFium char-exact Unicode."""
     textpage = page.get_textpage()

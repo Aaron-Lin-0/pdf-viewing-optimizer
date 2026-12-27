@@ -477,6 +477,37 @@ class AccuracyTests(unittest.TestCase):
                     r"$$\sum_{j=1}^k F_j$$", r"$$x_a=x_b+P$$"]:
             self.assertFalse(accuracy.notation_risks(raw))
 
+    def test_failed_and_disputed_drafts_keep_source(self):
+        raws = ["$$a=b$$\n\nLast equation $z=", "$$F=ma$$",
+                "\x60\x60\x60mermaid\ngraph LR\nA --> B\n\x60\x60\x60"]
+        for i,raw in enumerate(raws):
+            path = self.root/f"case{i}"
+            path.mkdir()
+            entry = dict(page=1,warnings=[],raw_markdown=raw)
+            if i==0:
+                entry["incomplete"]=True
+            if i==1:
+                entry["retry_disagreements"]=accuracy.retry_omissions(raw,["$$F=-ma$$\n\n$N$"])
+                self.assertEqual(entry["retry_disagreements"],["F=-ma","N"])
+            with pdfium.PdfDocument(self.source) as doc:
+                tex = nb.build_sources(path,"Notes",{1:entry},{},doc)
+            self.assertIn("source-p1.png",tex)
+            if i==2:
+                self.assertTrue(entry["inspection"]["generated_diagram"])
+                self.assertIn("Mermaid",str(entry["inspection"]["issues"]))
+            else:
+                self.assertEqual(entry["inspection"]["presentation"],"original")
+            self.assertEqual((path/"source-1.md").read_bytes(),raw.encode())
+
+    def test_caption_and_chart_risks_are_not_transcribed_equations(self):
+        f = dict(figure_id="p1-f1",asset_type="png_crop",caption="vector equation F = ma")
+        audit = accuracy.inspect("![drawing: vector equation F = ma]",[f],[],[])
+        self.assertIn("vector notation",str(audit["issues"]))
+        self.assertTrue(accuracy.notation_risks(r"$$\sqrt{\frac{a}{b}+x=RT}$$"))
+        self.assertFalse(accuracy.notation_risks(r"$$x=\sqrt{\sum_{i=1}^n a_i}$$"))
+        self.assertTrue(accuracy.numeric_table("<table><tr><th>−2</th></tr></table>"))
+        self.assertTrue(accuracy.numeric_table(r"<table><td>\(1.3\)</td></table>"))
+
     def test_provider_blank_sentinel_is_not_published_as_text(self):
         raw = "\x60\x60\x60markdown\nNO_CONTENT_HERE\n\x60\x60\x60"
         pages = {1: dict(page=1, warnings=[], raw_markdown=raw)}

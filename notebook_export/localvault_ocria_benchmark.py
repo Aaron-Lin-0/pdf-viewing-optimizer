@@ -7,6 +7,8 @@ import re
 import socket
 import subprocess
 import threading
+import tempfile
+from pathlib import Path
 import time
 
 import requests
@@ -147,6 +149,42 @@ def loop_prefix(raw):
     return None
 
 
+def completion_problem(raw, *, region=False):
+    """Strong stop-time evidence only. Never diagnose math from a page boundary."""
+    body = raw.strip()
+    if re.match(r"^\x60{3}markdown\b", body, re.I):
+        lines = body.splitlines()
+        if len(lines) < 2 or lines[-1].strip() != chr(96)*3:
+            return "Unclosed Markdown response"
+        body = "\n".join(lines[1:-1]).strip()
+    if not body or (region and body == "NO_CONTENT_HERE"):
+        return "No transcription returned"
+    if len(re.findall(r"<table\b", body, re.I)) > len(re.findall(r"</table\s*>", body, re.I)):
+        return "Unclosed OCR table"
+    if re.search(r"(?:\\q{1,2}uad\s*){16}(?:\\\w*)?$", body):
+        return "Runaway TeX spacing at the end of the response"
+    if loop_prefix(body) is not None:
+        return "Looping response"
+    # Consecutive lines need not have blank separators. Detect a long tail
+    # including a repeated multi-line cycle, without trimming a single line.
+    tail = [s.strip() for s in body.splitlines() if s.strip()][-32:]
+    for width in range(1, 5):
+        unit = tail[-width:]
+        if (len(tail) >= 8*width and tail[-8*width:] == unit*8
+                and sum(map(len, unit)) >= 12 and not any(s.startswith(("|","<")) for s in unit)):
+            return "Looping response"
+    return None
+
+
+def _archive_attempt(folder):
+    """Never mix a stale raw draft with a new, possibly malformed reply."""
+    files = [folder/name for name in ("raw.md","response.json") if (folder/name).exists()]
+    if files:
+        archive = Path(tempfile.mkdtemp(dir=folder, prefix="previous-"))
+        for path in files:
+            path.rename(archive/path.name)
+
+
 class OCRiaTruncated(ValueError):
     pass
 
@@ -162,6 +200,7 @@ def transcribe(session, url, image, prompt, cache, *, sampling=None):
     response = session.post(url, json=payload, timeout=(10, 900), allow_redirects=False)
     elapsed = round(time.monotonic()-start, 2)
     response.raise_for_status()
+    _archive_attempt(cache)
     data = response.json()
     atomic_write_json(cache / "response.json", data)
     try:
@@ -172,11 +211,14 @@ def transcribe(session, url, image, prompt, cache, *, sampling=None):
             raise TypeError("content is not text")
     except (KeyError, IndexError, TypeError) as exc:
         raise ValueError("OCRia returned an invalid completion; see response.json") from exc
-    atomic_write_text(cache / "raw.md", raw)
+    atomic_write_text(cache / "raw.md", raw, newline="")
     if finish == "length":
         raise OCRiaTruncated("Transcription reached the output/context limit")
-    if finish != "stop" or loop_prefix(raw) is not None:
-        raise ValueError(f"Empty or incomplete transcription ({choice['finish_reason']})")
+    if finish != "stop":
+        raise ValueError(f"Incomplete transcription ({finish})")
+    problem = completion_problem(raw)
+    if problem:
+        raise OCRiaTruncated(problem)
     rows = rows_from_markdown(raw)
     if not rows:
         raise ValueError("Empty transcription")
@@ -190,9 +232,9 @@ def prior_failure(folder):
     try:
         choice = json.loads((folder/"response.json").read_text(encoding="utf-8"))["choices"][0]
         raw = (folder/"raw.md").read_text(encoding="utf-8")
-        return (choice["message"]["content"] == raw
-                and (choice["finish_reason"] == "length" or loop_prefix(raw) is not None))
-    except (OSError, KeyError, IndexError, TypeError, ValueError):
+        return (choice["message"]["content"].replace("\r\n", "\n") == raw
+                and (choice["finish_reason"] == "length" or completion_problem(raw) is not None))
+    except (OSError, KeyError, IndexError, TypeError, ValueError, AttributeError):
         return False
 
 
@@ -214,6 +256,7 @@ def page_result(session, url, image, prompt, folder, n, *, max_tokens=24576, def
             raise
         warnings.append(f"Page {n}: {exc}. Retried with anti-loop sampling.")
         print(console.warn(warnings[-1]), flush=True)
+        config.check_cancelled()
         selected = folder / "retry"
         selected.mkdir(exist_ok=True)
         try:
@@ -222,11 +265,8 @@ def page_result(session, url, image, prompt, folder, n, *, max_tokens=24576, def
             # Preserve both unedited attempts. Never mark a partial result as a cache hit.
             warnings.append(f"Page {n}: retry failed ({retry_error}). Incomplete, see original page.")
             print(console.warn(warnings[-1]), flush=True)
-            raw = (folder/"raw.md").read_text(encoding="utf-8") if (folder/"raw.md").exists() else ""
-            prefix = loop_prefix(raw)
-            if prefix is None:
-                prefix = raw.rpartition("\n\n")[0]
-            raw = prefix.rstrip() + f"\n\n![image: Incomplete OCR on page {n}. Check original page.]"
+            raw = next((path.read_bytes().decode("utf8") for path in
+                        (folder/"raw.md", selected/"raw.md") if path.is_file()), "")
             return {"rows":rows_from_markdown(raw), "page":n, "warnings":warnings, "pixels":image.size,
                     "request_seconds":round(time.monotonic()-start, 2), "retried":True,
                     "incomplete":True, "raw_markdown":raw}
@@ -318,6 +358,28 @@ def idle():
     return gpu_readiness()[0]
 
 
+def attach_retry_evidence(folder, entry):
+    """Recheck available failed attempts, including older profile directories."""
+    if entry.get("retry_disagreements") or not (entry.get("sequential_fallback") or entry.get("retried")):
+        return
+    from .accuracy import retry_omissions
+    chosen = raw_file(folder, entry)
+    earlier = []
+    for path in (folder/"raw.md", folder/"retry/raw.md", folder/"sequential/raw.md"):
+        if path == chosen:
+            break
+        if path.is_file() and (path != folder/"retry/raw.md" or entry.get("sequential_fallback")):
+            earlier.append(path.read_text("utf8"))
+    if earlier:
+        missing = retry_omissions(chosen.read_text("utf8"), earlier)
+        if missing:
+            entry["retry_disagreements"] = missing
+            warning = (f"Page {entry['page']}: {len(missing)} earlier formula(s) absent or changed "
+                       "after retry. Check original.")
+            entry.setdefault("warnings", []).append(warning)
+            print(console.warn(warning), flush=True)
+
+
 def cached_page(folder, signature, number):
     entry = safe_load_json_cache(folder / "page.json", "ocria_chapter")
     if not entry or entry.get("spec_hash") != signature or entry.get("page") != number:
@@ -325,6 +387,7 @@ def cached_page(folder, signature, number):
     if (entry.get("incomplete") or not entry.get("rows") or not entry.get("raw_sha256")
             or compute_content_hash(raw_file(folder, entry)) != entry["raw_sha256"]):
         return None
+    attach_retry_evidence(folder, entry)
     return entry
 
 
@@ -421,6 +484,7 @@ def extract_pages(source, doc, numbers, cache, spec):
             entry["warnings"].append(f"Page {n}: retried with one OCRia slot.")
         if not entry.get("incomplete"):
             entry["spec_hash"] = signature
+            attach_retry_evidence(folder, entry)
             atomic_write_json(folder / "page.json", entry)
             print(console.ok(f"OCRia page {n} in {entry['request_seconds']}s (checkpoint saved)"), flush=True)
         return entry
@@ -505,6 +569,7 @@ def extract_pages(source, doc, numbers, cache, spec):
                                 try:
                                     entry = future.result()
                                     if entry.get("incomplete"):
+                                        print(console.warn(f"Page {n}: queuing a single-slot recovery."), flush=True)
                                         retry.append(n)
                                     else:
                                         pages[n] = entry
@@ -579,7 +644,7 @@ def regional_readings(doc, pages, cache, spec, *, all_pages=False, owner=None, a
             record = safe_load_json_cache(folder / "reading.json", "regional OCR")
             if (isinstance(record, dict) and record.get("signature") == signature
                     and isinstance(record.get("markdown"), str) and record["markdown"].strip()
-                    and record["markdown"].strip() != "NO_CONTENT_HERE"
+                    and not completion_problem(record["markdown"], region=True)
                     and record.get("sha256") == fingerprint(record["markdown"])):
                 entry["region_readings"].append(dict(record, bbox=list(bounds)))
             else:
@@ -608,7 +673,7 @@ def regional_readings(doc, pages, cache, spec, *, all_pages=False, owner=None, a
                         with page_progress(n):
                             transcribe(session, url, image, prompt, folder)
                         text = (folder / "raw.md").read_text(encoding="utf-8")
-                        if not text.strip() or text.strip() == "NO_CONTENT_HERE":
+                        if completion_problem(text, region=True):
                             raise ValueError("No regional transcription returned.")
                         record = dict(markdown=text, bbox=list(box), signature=signature, sha256=fingerprint(text))
                         atomic_write_json(folder / "reading.json", record)

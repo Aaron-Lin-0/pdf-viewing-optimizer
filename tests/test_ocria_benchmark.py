@@ -20,6 +20,54 @@ from notebook_export.localvault_ocria_benchmark import rows_from_markdown, trans
 
 
 class OCRiaTests(unittest.TestCase):
+    def test_stop_with_broken_wrapper_defers_and_keeps_each_attempt(self):
+        session = Mock()
+        bad = "\x60\x60\x60markdown\n$$F=ma$$\n\nLast incomplete equation $v="
+        session.post.return_value.json.return_value = {
+            "choices": [{"message": {"content": bad}, "finish_reason": "stop"}]}
+        with tempfile.TemporaryDirectory() as tmp, Image.new("RGB", (12, 12)) as image:
+            folder = Path(tmp)
+            with self.assertRaises(backend.OCRiaTruncated):
+                backend.page_result(session,"local",image,"prompt",folder,1,defer_truncation=True)
+            self.assertEqual(session.post.call_count,1)
+            session.post.return_value.json.return_value = {
+                "choices": [{"message": {"content": "<table><tr><td>1"}, "finish_reason": "stop"}]}
+            failed = backend.page_result(session,"local",image,"prompt",folder,1)
+            self.assertTrue(failed["incomplete"])
+            self.assertEqual(failed["raw_markdown"],bad)
+            self.assertEqual(session.post.call_count,2)
+            self.assertFalse((folder/"page.json").exists())
+            session.post.return_value.json.return_value = {
+                "choices": [{"message": {"content": "complete"}, "finish_reason": "stop"}]}
+            backend.page_result(session,"local",image,"prompt",folder,1)
+            previous, = (folder/"retry").glob("previous-*/raw.md")
+            self.assertEqual(previous.read_text(),"<table><tr><td>1")
+            self.assertTrue(previous.with_name("response.json").is_file())
+            self.assertEqual((folder/"raw.md").read_bytes(),bad.encode())
+
+    def test_repeating_tail_and_empty_crops(self):
+        self.assertIn("Looping",backend.completion_problem(("long equation\nsecond formula\n")*8))
+        self.assertIsNone(backend.completion_problem("| 1 | 2 | 3 | 4 |\n"*10))
+        self.assertIn("spacing",backend.completion_problem(r"\qquad "*24+"\\qu"))
+        sentinel = "\x60\x60\x60markdown\nNO_CONTENT_HERE\n\x60\x60\x60"
+        self.assertIsNone(backend.completion_problem(sentinel))
+        self.assertTrue(backend.completion_problem(sentinel,region=True))
+        self.assertIsNone(backend.completion_problem("$$x=2$$\n\nProse continued"))
+
+    def test_old_profile_retry_disagreement_is_reviewable_without_rewriting_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            atomic_write_text(root/"raw.md", "$$x=-1$$\n\n$N$")
+            atomic_write_text(root/"sequential/raw.md", "$$x=1$$")
+            entry = dict(page=1, warnings=[], rows=[{"kind":"math","value":"x=1"}],
+                         raw_sha256=compute_content_hash(root/"sequential/raw.md"),
+                         spec_hash="profile",sequential_fallback=True)
+            source = json.dumps(entry)
+            atomic_write_text(root/"page.json",source)
+            result = backend.cached_page(root,"profile",1)
+            self.assertEqual(result["retry_disagreements"],["x=-1","N"])
+            self.assertEqual((root/"page.json").read_text(),source)
+
     def test_caption_with_inline_variable(self):
         rows = rows_from_markdown("**Volume ($V$):** sample ($V=3$)")
         self.assertEqual(rows[0]["value"], "Volume (V): sample (")

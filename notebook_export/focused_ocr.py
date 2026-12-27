@@ -78,6 +78,7 @@ def focused_pass(doc, pages, cache, spec, *, thorough=True, verifier=None, retry
             item = safe_load_json_cache(path/"reading.json", "detail")
             if (not retry_box and isinstance(item, dict) and item.get("signature") == key
                     and isinstance(item.get("markdown"), str) and item["markdown"].strip()
+                    and not ocr.completion_problem(item["markdown"], region=True)
                     and fingerprint(item["markdown"]) == item.get("sha256")):
                 entry["detail_readings"].append(dict(item, bbox=box))
             else:
@@ -109,6 +110,8 @@ def focused_pass(doc, pages, cache, spec, *, thorough=True, verifier=None, retry
                                 ocr.transcribe(session, url, image, prompt, folder,
                                                sampling={"max_tokens":4096})
                             raw = (folder/"raw.md").read_text(encoding="utf8")
+                            if ocr.completion_problem(raw, region=True):
+                                raise ValueError("No complete focused transcription returned.")
                             item = dict(signature=key, bbox=box, markdown=raw, sha256=fingerprint(raw))
                             atomic_write_json(folder/"reading.json", item)
                             pages[n]["detail_readings"].append(item)

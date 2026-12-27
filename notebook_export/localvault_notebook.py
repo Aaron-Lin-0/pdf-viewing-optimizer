@@ -440,6 +440,7 @@ def load_cached_source(
                             or compute_content_hash(raw_path) != entry["raw_sha256"]):
                         raise ValueError(f"OCRia checkpoint page {n} is incomplete or changed; "
                                          "resume inference or select completed pages explicitly.")
+                    ocria.attach_retry_evidence(pdir, entry)
                 if not raw_path.is_file() and not entry.get("sequential_fallback"):
                     raw_path = pdir / "raw.md"
                 if raw_path.is_file():
@@ -1047,8 +1048,20 @@ def build_sources(
             if no_content:
                 audit["issues"].append("OCR reported no content. Confirm the original is blank.")
             # Only explicit human review can release a suspect table or repeated passage.
-            hold = no_content or action == "original" or (action not in ("accept", "edit") and (
-                accuracy == "fidelity-first" or audit["numeric_table"] or audit["chart_table"] or audit["repeated_blocks"]))
+            from .localvault_ocria_benchmark import completion_problem
+            problem = None if entry.get("digital") else completion_problem(raw)
+            if problem and not no_content:
+                audit["issues"].append(problem + ". Compare the complete source page.")
+            if entry.get("retry_disagreements"):
+                audit["issues"].append("Equations differ across OCR attempts. Check the original before accepting.")
+            if not entry.get("digital") and re.search(r"(?im)^\s*\x60{3}mermaid\b", cleaned_md):
+                audit["issues"].append("OCR-generated Mermaid diagram. Compare with the original before accepting.")
+                audit["generated_diagram"] = True
+            suspect = (problem or entry.get("retry_disagreements")
+                       or accuracy == "fidelity-first" or audit["numeric_table"] or audit["chart_table"]
+                       or audit["repeated_blocks"])
+            hold = (no_content or action == "original" or (entry.get("incomplete") and action != "edit")
+                    or (action not in ("accept", "edit") and suspect))
             if hold and snapshot is None and (doc is not None or (page_images and n in page_images)):
                 snapshot = save_snapshot(
                     folder / "assets", n, doc=doc, page_images=None if doc is not None else page_images)
@@ -1070,7 +1083,7 @@ def build_sources(
                 ])
                 body_md.append(f"![Original page {n}](assets/source-p{n}.png)")
                 continue
-            if not snapshot and doc is not None and (audit["notation_risks"] or caption_checks):
+            if not snapshot and doc is not None and (audit["notation_risks"] or caption_checks or audit.get("generated_diagram")):
                 snapshot = save_snapshot(folder / "assets", n, doc=doc)
             if snapshot and n not in appendix_pages:
                 appendix_pages.append(n)
@@ -1732,15 +1745,19 @@ def build(
     effective_engine = engine
     if effective_engine == "auto":
         figs_api = _get_figures_api()
-        with pdfium.PdfDocument(source) as probe_doc:
+        import pymupdf
+        with pdfium.PdfDocument(source) as probe_doc, pymupdf.open(source) as geometry:
             available = range(1, len(probe_doc) + 1)
             selected = sorted(select_page_numbers(available, page_spec)) if page_spec else list(available)
-            if selected and all(
-                figs_api.is_digital_page(probe_doc[idx - 1]) for idx in selected
-            ):
-                effective_engine = "digital"
-            else:
-                effective_engine = "ocria"
+            effective_engine = "digital" if selected else "ocria"
+            for idx in selected:
+                config.check_cancelled()
+                with closing(probe_doc[idx-1]) as page:
+                    reason = figs_api.auto_ocr_reason(page, geometry[idx-1], doc=probe_doc)
+                if reason:
+                    print(console.info(f"Auto selected OCRia for this selection. Page {idx} has {reason}."), flush=True)
+                    effective_engine = "ocria"
+                    break
 
     spec: dict[str, Any] = {}
     if effective_engine == "ocria":

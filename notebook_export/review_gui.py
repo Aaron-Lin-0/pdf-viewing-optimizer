@@ -231,6 +231,8 @@ def show_review(parent, folder, on_save, on_retry=None):
         if comparison:
             for key in ("full_only", "region_only"):
                 checks.extend([key.replace("_", " "), *comparison[key]])
+        for expr in page.get("retry_disagreements", []):
+            checks.append(f"Earlier OCR attempt only (unverified): {expr}")
         for reading in page.get("region_readings", []):
             checks.extend([f"Region {reading['bbox']}", reading["markdown"]])
         evidence.configure(state="normal")

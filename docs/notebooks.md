@@ -162,6 +162,25 @@ $env:OCRIA_PROMPT = "$HOME/models/ocria-prompt.txt"
 
 Explicit digital mode does not need a model server. OCRia is managed locally; do not overlap inference servers on an 8 GB GPU. The GUI suggests a fresh subfolder under NOTEBOOK_OUTPUT.
 
+### Native text, vector handwriting and scans
+
+Auto chooses one engine for the selection. It checks each page until a page needs OCRia, then reports the reason. A page can qualify for vector figure clipping without providing a complete native transcription.
+
+- Native text can use Digital when the existing native-page checks pass and the additional source checks find no mixed content. The existing digital figure detector can preserve PDF clips, including curves and labels. A detected figure covering the suspect strokes with a nearby numbered caption can explain a complex plot.
+- Vector pen paths have coordinates but no inherent text semantics. Auto looks for ink or stamp annotations and repeated short diagonal or curved segments alongside text. It also checks for hidden text and substantial bitmap placements, including tiles. A selectable header alone cannot establish coverage.
+- Bitmap pages and pages with only a hidden OCR layer use OCRia in Auto. Source images stay in color. There is no automatic deskew, contrast stretch, binarization or bleed-through removal. Such changes can erase minus signs, light ink and dots.
+- These are screening heuristics. Small annotations can escape detection and a complex graphic can trigger extra OCR. For known mixed pages choose OCRia explicitly. Select Digital to avoid inference, then verify the original manually. Auto does not combine two transcriptions on a page.
+
+Full-page OCRia renders annotations at 300 DPI before reducing the image to about 4.1 million pixels with Lanczos and sending lossless PNG. Effective sampling can be much lower on a large PDF page. Focused crops render from the PDF again within the crop budget. Enlarging a scanned image cannot restore absent detail. Crop readings remain review evidence.
+
+### Incomplete readings and disputed formulas
+
+A stop response can still contain an unclosed Markdown wrapper, an unfinished HTML table, runaway TeX spacing or a repeated tail. The exporter checks these signals before checkpointing. A parallel truncation goes to the existing single-slot recovery path. An invalid single-slot answer gets at most one anti-loop retry per attempt. A lost single-slot server can restart once. A new invocation may retry unfinished pages. Previous raw and response files are moved together into a fresh previous-* subdirectory before a new reply is saved. Keep the private checkpoint directory to retain failed attempts.
+
+An incomplete draft stays source-backed until corrected. A completed retry that changes or omits earlier formulas shows the original by default. Compare lists the earlier expressions as unverified. This comparison uses available earlier files in the same profile. Old exported bundles alone cannot reconstruct missing attempts. Empty or incomplete regional results cannot count as confirmation.
+
+The pinned prompt asks for chart data as tables. Check every value against the source. Numeric and chart-table holds are heuristic. An OCR-generated diagram description or Mermaid block is unverified. Review flags also identify formula-like descriptions, graph interpretations and equalities inside radicals. No flag supplies a replacement symbol or number.
+
 ## Run examples
 
 ~~~powershell
