@@ -27,6 +27,24 @@ Thorough and fidelity-first require a Markdown bundle with the source PDF availa
 
 In live OCRia mode the second pass uses the same local OCRia model, in one slot with the selected MTP, after the main server exits. It reads two overlapping bands along the longer page axis with the original prompt and a separate pixel budget. One ordered inference worker overlaps image preparation with decoding. The same one-slot server can then handle focused crops. The extra readings cost time. A regional reading can split an equation or see it twice. Only distinct normalized equation strings are compared across overlapping bands. No vote or model response replaces the first reading. Missing regions remain reviewable and retryable. Page and region cache keys bind the source, profile and region, with an additional first-draft digest for regions.
 
+### Optional dense-page review
+
+Preview the planned review windows locally without inference.
+
+~~~powershell
+& ".\Create LaTeX Notebook.cmd" "./notes.pdf" --engine ocria --accuracy thorough --adaptive-regions --pages 1-5 --plan
+~~~
+
+Remove `--plan` to run. OCRia still reads the whole page first. This CLI option replaces the usual overlapping halves in **thorough** mode. The planner estimates line pitch in narrow vertical samples, then looks for a clear column gutter or horizontal gaps outside detected graphics. It reads two to four windows directly from the PDF at up to 300 DPI within the pixel budget. Only whitespace overlaps. Sparse pages, unresolved pitch and missing safe seams skip this stage. Other focused checks can still run. Noise and ruling can block cuts. A gap cannot prove that an equation ends there.
+
+In review JSON, `region_plan` records the preview dimensions, pitch in preview pixels, reason and ordered boxes in displayed coordinates from 0 to 1000. Regional readings keep independent signatures and boxes. Compare groups duplicate prose and equation discrepancies without deleting source occurrences. Crops never replace the full-page draft. Check the regional status for skipped or incomplete checks. Offline rendering never fills missing readings.
+
+The structure audit lists headings and ordered-list markers. It checks regional labels against the draft within each region and reports possible omissions or reordering. It cannot establish completeness. Blank OCR or repeated passages can hold a draft for review. A redundant display wrapper can be removed before the existing TeX allowlist runs. Raw Markdown remains unchanged.
+
+Advanced exports list possible side notes, grids and uncovered graphics under `inspection.unverified_regions`. Up to twelve original snapshot crops per page are stored in `evidence/`. Additional boxes refer to the full snapshot. Colored pixel counts describe a crop only. They cannot establish a strikeout, label or sign. In fast proportional layouts with a built-in styled template, an unresolved whole-page fallback can link to its appendix snapshot with an unverified description. Ambiguous nearby drawings may share a source band. Original crops remain in assets.
+
+See [implementation references and decisions](notebook-influences.md).
+
 ### Compare and correct
 
 1. Use **Compare…** after export or open it and choose an existing trusted bundle containing `review.json` and `notebook.pdf`. The original PDF must match the saved hash.
