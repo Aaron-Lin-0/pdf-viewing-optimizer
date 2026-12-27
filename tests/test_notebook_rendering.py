@@ -175,6 +175,29 @@ class NotebookRenderingTests(unittest.TestCase):
             self.assertEqual(r"\lvsourceblock{2}" in tex, name!="none")
             self.assertEqual(r"\Needspace{.91\textheight}" in tex, name=="none")
 
+    @unittest.skipUnless(shutil.which("xelatex") and shutil.which("pandoc"), "TeX and Pandoc required")
+    def test_two_column_appendix_uses_complete_rows(self):
+        source = self._make_blank_pdf("reference.pdf", 3)
+        cache = self.root / "cache"
+        cache.mkdir()
+        (cache/"review.json").write_text(json.dumps({
+            "source": str(source), "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+            "engine": "ocria", "outline": {"1": {"chapter": "Illustrations"}},
+            "pages": {str(n): {"page": n, "raw_markdown": f"Paragraph {n}."} for n in (1, 2, 3)}
+        }))
+        dest = self.root/"out"
+        nb.build(None, dest, from_cache=cache, accuracy="thorough", theme="compact", theme_overrides={"columns":2})
+        report = json.loads((dest/"review.json").read_text("utf8"))
+        self.assertFalse(report["warnings"])
+        with pdfium.PdfDocument(dest/"notebook.pdf") as doc:
+            labels = []
+            for page in doc:
+                with nb.closing(page.get_textpage()) as text:
+                    labels.append(text.get_text_bounded())
+                page.close()
+        self.assertEqual(sum(t.count("Back to source page") for t in labels), 3)
+        self.assertTrue(any("Back to source page 1" in t and "Back to source page 2" in t for t in labels))
+
     def test_selectable_font_presets(self):
         from notebook_export import localvault_notebook_themes as themes
         self.assertEqual(set(themes.BUILTIN_THEMES), {

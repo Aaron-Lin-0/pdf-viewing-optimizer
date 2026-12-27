@@ -1178,6 +1178,11 @@ def build_sources(
         # Permit multiple short snapshots per column at their existing size.
         # Keep native and user templates on their established pagination path.
         flow_sources = not resolved_theme.native_defaults and not template_path
+        paired_sources = flow_sources and resolved_theme.columns == 2 and not layout_aware
+        if paired_sources:
+            # Do not ask multicols to balance unsplittable tall snapshots.
+            # Preserve the column width, but break in ordinary vertical mode between rows.
+            body_tex.append(r"\lvwideblock{")
         for idx, n in enumerate(dedup_appendix):
             if idx and not flow_sources:
                 body_tex.append(r"\clearpage")
@@ -1185,7 +1190,10 @@ def build_sources(
                 _save_deduplicated_source_page(folder / "assets", n, doc=doc, page_images=page_images)
             except FileNotFoundError:
                 pass
-            if flow_sources:
+            if paired_sources:
+                body_tex.append(r"\par\addvspace{\baselineskip}\noindent%" if idx % 2 == 0 else r"\hfill%")
+                body_tex.append(r"\begin{minipage}[t]{\dimexpr(\linewidth-\columnsep)/2\relax}\vspace{0pt}")
+            elif flow_sources:
                 # A real TeX box includes the link, scaled image and line depth.
                 # The page builder can only break between complete source blocks.
                 body_tex.append(r"\par\addvspace{\baselineskip}\noindent\begin{minipage}{\linewidth}")
@@ -1194,8 +1202,11 @@ def build_sources(
                 rf"\includegraphics[width=\linewidth,height=.8\textheight,keepaspectratio]{{assets/source-p{n}.png}}",
             ])
             if flow_sources:
-                body_tex.append(r"\end{minipage}\par")
+                body_tex.append(r"\end{minipage}%" if paired_sources else r"\end{minipage}\par")
             body_md.append(f"- [Source page {n}](assets/source-p{n}.png)")
+
+        if paired_sources:
+            body_tex.append(r"\par}")
 
     atomic_write_text(folder / "notebook.md", "\n".join(md) + "\n\n" + "\n\n".join(body_md) + "\n")
     return themes_api.render_document_tex(
