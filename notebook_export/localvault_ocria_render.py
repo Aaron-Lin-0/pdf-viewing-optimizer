@@ -202,6 +202,8 @@ def render_page_markdown(cleaned_md, *, figure_markers=None, resolved_figures=No
 
 def _figure_tex_block(marker, fig, width_fraction=None) -> str:
     asset_rel = fig.asset_rel.replace("\\", "/")
+    if fig.source == "native-band":
+        return rf"\lvnativeband{{{asset_rel}}}"
     if fig.context_rel:
         return rf"\lvfigure{{{fig.context_rel}}}{{Original context. Check both diagram labels.}}{{{fig.page}}}{{0}}"
     if fig.link_only and not marker.is_mermaid:

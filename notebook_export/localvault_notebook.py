@@ -606,16 +606,27 @@ def extract_digital_pages(
     figs_api = _get_figures_api()
     pages: dict[int, dict[str, Any]] = {}
 
-    with pdfplumber.open(source) as pl_pdf:
+    import pymupdf
+    from . import native_layout
+    with pdfplumber.open(source, pages=numbers) as pl_pdf, pymupdf.open(source) as geometry:
+        selected = {page.page_number:page for page in pl_pdf.pages}
         for n in numbers:
             config.check_cancelled()
             pdf_page = doc[n - 1]
             try:
-                digital = figs_api.is_digital_page(pdf_page)
+                reason = figs_api.auto_ocr_reason(pdf_page, geometry[n-1], doc=doc)
             finally:
                 pdf_page.close()
 
-            if not digital:
+            pl_page = selected[n]
+            mixed = []
+            if reason in ("hidden text mixed with selectable material","substantial raster content alongside text"):
+                separated = native_layout.mixed_regions(geometry[n-1], pl_page)
+                if separated:
+                    pl_page, mixed = separated
+                    reason = None
+            if reason:
+                print(console.warn(f"Digital page {n}: {reason}. Showing the original without OCR."), flush=True)
                 marker = figs_api.format_figure_marker(
                     n,
                     (0.0, 0.0, 1000.0, 1000.0),
@@ -629,11 +640,10 @@ def extract_digital_pages(
                     "rows": ocria.rows_from_markdown(marker),
                     "digital": False,
                     "incomplete": True,
-                    "warnings": [f"Source page {n} is not born-digital; preserved full page image."],
+                    "warnings": [f"Digital page {n}: {reason}. Original retained. No OCR was run."],
                 }
                 continue
 
-            pl_page = pl_pdf.pages[n - 1]
             pw = max(1.0, float(pl_page.width))
             ph = max(1.0, float(pl_page.height))
             items: list[tuple[float, str]] = []
@@ -662,14 +672,49 @@ def extract_digital_pages(
 
             fig_boxes_norm: list[tuple[float, float, float, float]] = []
             fig_captions: list[tuple[tuple[float, float, float, float], str]] = []
-            raw_words = pl_page.extract_words(extra_attrs=["fontname", "size"], use_text_flow=True, keep_blank_chars=False)
+            words = pl_page.extract_words(extra_attrs=["fontname", "size"], use_text_flow=True,
+                                          keep_blank_chars=False, return_chars=True)
+            raw_words = native_layout.join_scripts(words)
+            dfigs = figs_api.detect_digital_figures(doc, n) if figure_mode != "markers" and not mixed else []
+            # Keep IDs of ordinary figures stable even when another region
+            # is retained as a source band instead of a synthetic table.
+            ordinary = (figs_api.detect_digital_figures(doc, n, table_boxes_norm=table_boxes_norm)
+                        if table_boxes_norm and dfigs else dfigs)
+            with closing(doc[n-1]) as page:
+                strips = native_layout.bands(page, raw_words, pw, ph, dfigs, table_boxes_norm,
+                                             pl_page.lines + pl_page.rects)
+
+            if mixed:
+                # Avoid importing even off-clip hidden OCR into the output PDF.
+                for strip in strips:
+                    strip["raster"] = True
+                for region in mixed:
+                    if not any(s["bbox"][1] <= region["bbox"][1] and s["bbox"][3] >= region["bbox"][3]
+                               for s in strips):
+                        strips.append(region)
+
+            def overlaps_strip(box):
+                return any(box[1] < s["bbox"][3] and s["bbox"][1] < box[3] for s in strips)
+
+            if strips:
+                keep = [(box,item) for box,item in zip(table_boxes_norm,items) if not overlaps_strip(box)]
+                table_boxes_norm = [box for box,_ in keep]
+                items = [item for _,item in keep]
+                for i,strip in enumerate(strips,1):
+                    box = strip["bbox"]
+                    strip["id"] = f"p{n}-band{i}"
+                    fig_boxes_norm.append(box)
+                    items.append((box[1],figs_api.format_figure_marker(n,box,"Original source detail",
+                                  kind="native",figure_id=strip["id"])))
+                print(console.info(f"Digital page {n}: keeping {len(strips)} source strips. Check math and labels."),flush=True)
             if figure_mode != "markers":
-                dfigs = figs_api.detect_digital_figures(doc, n, table_boxes_norm=table_boxes_norm)
-                for fidx, fdict in enumerate(dfigs, 1):
+                for fidx, fdict in enumerate(ordinary, 1):
+                    if overlaps_strip(fdict["bbox"]):
+                        continue
                     fb = tuple(float(v) for v in fdict["bbox"])
                     # Stacked lecture slides can have a slide number immediately
                     # below the lower left corner. Keep it inside the actual clip.
-                    if len(dfigs) >= 2 and fb[2] - fb[0] >= 450:
+                    if len(ordinary) >= 2 and fb[2] - fb[0] >= 450:
                         for word in raw_words:
                             if (re.fullmatch(r"[0-9]{1,3}", word["text"])
                                     and abs(word["x0"] * 1000 / pw - fb[0]) <= 5
@@ -694,7 +739,7 @@ def extract_digital_pages(
             for w in raw_words:
                 cx = 0.5 * (w["x0"] + w["x1"]) * 1000.0 / pw
                 cy = 0.5 * (w["top"] + w["bottom"]) * 1000.0 / ph
-                if _point_inside_any(cx, cy, table_boxes_norm) or _point_inside_any(cx, cy, fig_boxes_norm):
+                if _point_inside_any(cx, cy, table_boxes_norm) or _point_inside_any(cx, cy, fig_boxes_norm, pad=0):
                     continue
                 kept_words.append(w)
 
@@ -717,12 +762,16 @@ def extract_digital_pages(
                         "words": [w],
                     })
 
+            # PDF content streams often paint a caption after the body.
+            # Restore vertical order before joining neighboring lines.
+            lines.sort(key=lambda ln: ln["cy_pt"])
             body_sizes = [
                 statistics.median(ln["sizes"])
                 for ln in lines
                 if 55.0 <= (ln["cy_pt"] * 1000.0 / ph) <= 945.0
             ]
-            body_size = statistics.median(body_sizes) if body_sizes else 11.0
+            body_size = statistics.median(body_sizes or [w["size"] for w in words] or [11.0])
+            boundaries = sorted(top for top,_ in items)
 
             para_buf: list[str] = []
             para_y_norm = 0.0
@@ -741,9 +790,6 @@ def extract_digital_pages(
                     continue
                 # A footer's top can extend into the body even when its centre is in the margin.
                 if line_text.isdigit() and ln["cy_pt"] >= 0.945 * ph:
-                    continue
-                # Skip tiny running headers/footers in top/bottom 5% margins.
-                if (y_norm < 52.0 or y_norm > 945.0) and (len(line_text) < 90 or line_text.isdigit()):
                     continue
                 # Skip caption line already attached directly to a detected figure just above it.
                 norm_line_cf = " ".join(line_text.split()).casefold()
@@ -775,6 +821,8 @@ def extract_digital_pages(
                     continue
 
                 gap = (ln["top_pt"] - prev_bottom_pt) if prev_bottom_pt is not None else 0.0
+                if para_buf and any(para_y_norm < top < y_norm for top in boundaries):
+                    flush_para()
                 if not para_buf:
                     para_y_norm = y_norm
                     para_buf.append(line_text)
@@ -794,6 +842,9 @@ def extract_digital_pages(
                 "raw_markdown": raw_md,
                 "rows": ocria.rows_from_markdown(raw_md),
                 "digital": True,
+                "native_bands": strips,
+                "native_body_size": body_size,
+                "native_text": pl_page.extract_text() or "",
                 "warnings": [],
             }
     return pages
@@ -893,6 +944,8 @@ def build_sources(
             raw = decision.get("markdown", original)
             if action == "edit":
                 atomic_write_text(folder / f"corrected-{n}.md", raw, newline="")
+            if "native_text" in entry:
+                atomic_write_text(folder / f"native-{n}.txt", entry["native_text"], newline="")
             snapshot = None
             if accuracy != "fast" or action == "original":
                 snapshot = save_snapshot(
@@ -921,6 +974,7 @@ def build_sources(
                         pdf_doc=doc,
                         page_image=owned_img,
                         _page_info=page_info,
+                        native_bands=entry.get("native_bands", []) if entry.get("digital") else (),
                         mode=figure_mode,
                         overrides=figure_overrides,
                         vision_fallback=vision_fallback if figure_fallback == "vision" else None,
@@ -955,6 +1009,8 @@ def build_sources(
             caption_checks = []
             for marker, fig in zip(markers, resolved_figs):
                 label = checks.source_caption(cleaned_md, marker)
+                if label and fig.source == "native-band":
+                    fig.caption_label = label
                 if label and not has_edit and not marker.is_mermaid and not entry.get("digital"):
                     fig.caption_label = label
                     fig.display_caption = "Source diagram. See the accompanying caption below."
@@ -988,6 +1044,13 @@ def build_sources(
                                    advanced=accuracy != "fast", units=units)
             from . import source_evidence as evidence
             details = entry.get("detail_readings", [])
+            native_fallback = False
+            if entry.get("native_bands"):
+                available = {f.figure_id for f in resolved_figs if f.source in ("native-band","manual")}
+                native_fallback = action != "edit" and any(b["id"] not in available for b in entry["native_bands"])
+                audit["issues"].append("Native layout needs review. Check formulas, symbols and reading order against the source.")
+                if native_fallback:
+                    audit["issues"].append("A native PDF clip could not be preserved. Showing the original page.")
             if snapshot:
                 with Image.open(snapshot) as reference:
                     native = []
@@ -1060,7 +1123,7 @@ def build_sources(
             suspect = (problem or entry.get("retry_disagreements")
                        or accuracy == "fidelity-first" or audit["numeric_table"] or audit["chart_table"]
                        or audit["repeated_blocks"])
-            hold = (no_content or action == "original" or (entry.get("incomplete") and action != "edit")
+            hold = (native_fallback or no_content or action == "original" or (entry.get("incomplete") and action != "edit")
                     or (action not in ("accept", "edit") and suspect))
             if hold and snapshot is None and (doc is not None or (page_images and n in page_images)):
                 snapshot = save_snapshot(
@@ -1123,6 +1186,27 @@ def build_sources(
                 figure_widths=figure_widths,
                 layout=not resolved_theme.native_defaults and not template_path,
             )
+            if entry.get("native_bands"):
+                # Size PDF glyphs from the measured source body, capped by
+                # the available column. Raster details carry source DPI.
+                size = float(entry.get("native_body_size") or resolved_theme.font_size)
+                scale = max(1., float(resolved_theme.font_size)/size) if size>0 else 1.
+                page_tex = page_tex.replace(r"\lvnativeband{", rf"\lvnativeband{{{scale:.4f}}}{{")
+                leading = next((f for f in resolved_figs if f.source == "native-band"
+                                and f.bbox[1] < 170 and (f.asset_type == "png_crop"
+                                or f.bbox[3]-f.bbox[1] > 150)), None)
+                if (leading and not heading_emitted and n != first_page_num and resolved_theme.columns == 1
+                        and not template_path):
+                    body_tex[before_marker] = rf"\lvnativeguard{{{scale:.4f}}}{{{leading.asset_rel}}}"
+            if (entry.get("native_bands") and action != "edit"
+                    and page_tex.count(r"\lvnativeband{") != sum(f.source == "native-band" for f in resolved_figs)):
+                # A Pandoc literal fallback cannot display a vector clip.
+                snapshot = save_snapshot(folder/"assets", n, doc=doc)
+                audit["presentation"] = "original"
+                audit["issues"].append("Native strip rendering failed. Original page retained.")
+                body_tex.append(rf"\par\includegraphics[width=\linewidth,height=.72\textheight,keepaspectratio]{{assets/{snapshot.name}}}\par")
+                body_md.append(f"![Original page {n}](assets/{snapshot.name})")
+                continue
             if "chapter" not in active and "section" not in active:
                 for cmd in ("section", "subsection", "subsubsection"):
                     page_tex = page_tex.replace(f"\\{cmd}{{", f"\\{cmd}*{{")
@@ -1275,7 +1359,12 @@ def build_sources(
         title=title,
         body_tex="\n".join(body_tex),
         template_path=template_path,
-        extra_preamble="",
+        extra_preamble=(r"""
+\providecommand{\lvnativeimage}[2]{\includegraphics[scale=#1,max width=\linewidth,max height=.72\textheight]{#2}}
+\providecommand{\lvnativeband}[2]{\par\smallskip\noindent\makebox[\linewidth][c]{\lvnativeimage{#1}{#2}}\par\smallskip}
+\providecommand{\lvnativeguard}[2]{\begingroup\sbox0{\lvnativeimage{#1}{#2}}%
+  \Needspace{\dimexpr\ht0+\dp0+7\baselineskip\relax}\endgroup}
+""" if any(p.get("native_bands") for p in pages.values()) else ""),
         layout_aware=layout_aware,
     )
 

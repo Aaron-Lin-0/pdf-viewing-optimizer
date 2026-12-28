@@ -173,6 +173,16 @@ Auto chooses one engine for the selection. It checks each page until a page need
 
 Full-page OCRia renders annotations at 300 DPI before reducing the image to about 4.1 million pixels with Lanczos and sending lossless PNG. Effective sampling can be much lower on a large PDF page. Focused crops render from the PDF again within the crop budget. Enlarging a scanned image cannot restore absent detail. Crop readings remain review evidence.
 
+### What Digital preserves
+
+Digital uses the original PDF without inference. Auto still applies its separate whole-selection checks first. Use Digital explicitly when a mixed document needs a source-backed copy without an OCR request.
+
+- Prose stays editable. A smaller, tightly adjoining number or short identifier with a measured baseline shift in the same font family can become a subscript or superscript. The exporter does not derive algebra from a fraction bar or infer an unknown character from its neighbors.
+- An ambiguous formula, a suspicious font mapping or a persistent two-column layout can be kept as a PDF strip bounded by horizontal whitespace. These strips use the source page's vector graphics and text. A chart near a numbered caption can supersede an apparent table formed by its axes. Check the caption against the clip. Region detection can include adjoining prose, leave a small script unresolved or group independent columns incorrectly.
+- Digital can separate an unrotated image placement from visible selectable prose when the remaining character stream agrees with an independent page trace. For that mixed case it uses a rendered crop instead of importing an invisible text layer. Overlapping placements, ambiguous ink, incompatible geometry or unaccounted hidden text can trigger the original page instead. A full original page can also appear when a required clip fails verification.
+- For pages with extracted text, `native-N.txt` retains the native text extraction separately from `source-N.md`. In eligible mixed pages the extraction excludes the image text layer. Use `pages[N].native_bands` in `review.json` to see displayed coordinates, reasons and identifiers. Match these to `figures[N]` and the assets directory. A source strip preserves appearance, not an editable equation. The extracted text file may still have incorrect glyphs or reading order.
+- Re-extract from the original with Digital to apply these checks to old bundles. Retypesetting an existing draft cannot reconstruct missing source geometry. Keep the original PDF available for rendering. Cropped PDF assets may retain off-crop page content and duplicate embedded resources. They are not redactions. Review before sharing.
+
 ### Incomplete readings and disputed formulas
 
 A stop response can still contain an unclosed Markdown wrapper, an unfinished HTML table, runaway TeX spacing or a repeated tail. The exporter checks these signals before checkpointing. A parallel truncation goes to the existing single-slot recovery path. An invalid single-slot answer gets at most one anti-loop retry per attempt. A lost single-slot server can restart once. A new invocation may retry unfinished pages. Previous raw and response files are moved together into a fresh previous-* subdirectory before a new reply is saved. Keep the private checkpoint directory to retain failed attempts.

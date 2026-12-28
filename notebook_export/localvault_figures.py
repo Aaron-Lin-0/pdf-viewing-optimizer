@@ -1758,6 +1758,7 @@ def resolve_page_figures(
     page_image: Optional[Image.Image] = None,
     mode: str = "auto",
     _page_info=None,
+    native_bands=(),
     overrides: Optional[dict] = None,
     vision_fallback: Optional[Callable[[int, Image.Image, FigureMarker], Optional[NormBox]]] = None,
 ) -> tuple[list[ResolvedFigure], list[str]]:
@@ -1863,6 +1864,30 @@ def resolve_page_figures(
         seen_hashes: dict[str, str] = {}
         for idx, m in enumerate(markers, 1):
             fig_id = m.marker_id or f"p{page_num}-f{idx}"
+            if (m.kind == "native" and pdf_doc is not None and m.bbox and fig_id not in (overrides or {})
+                    and any(s["id"]==fig_id and tuple(s["bbox"])==m.bbox for s in native_bands)):
+                if any(s["id"] == fig_id and s.get("raster") for s in native_bands):
+                    from contextlib import closing
+                    from .source_evidence import crop_page
+                    name = f"native-p{page_num}-{idx}.png"
+                    with closing(pdf_doc[page_num-1]) as page, crop_page(page,m.bbox) as crop:
+                        # Retain the placement's physical size, not the pixel
+                        # dimensions interpreted by the TeX driver as points.
+                        w,h = page.get_size()
+                        x,y,r,b = m.bbox
+                        dpi = (72000*crop.width/(w*(r-x)), 72000*crop.height/(h*(b-y)))
+                        crop.save(assets_dir/name, dpi=dpi)
+                    resolved.append(ResolvedFigure(fig_id,page_num,m.caption,"native",m.bbox,
+                                                    "assets/"+name,"png_crop",1,False,
+                                                    source="native-band",page_rotation=rot))
+                    continue
+                name = f"fig-p{page_num}-band{idx}.pdf"
+                if export_pdf_clip(pdf_doc,page_num,m.bbox,assets_dir/name,padding_norm=(0,0)):
+                    resolved.append(ResolvedFigure(fig_id,page_num,m.caption,"native",m.bbox,
+                                                    "assets/"+name,"pdf_clip",1,False,
+                                                    source="native-band",page_rotation=rot))
+                    continue
+                warnings.append(f"Page {page_num}: original strip unavailable. Check the full source.")
             raw_box: Optional[NormBox] = m.bbox
             conf = m.confidence
             uncertain = m.uncertain

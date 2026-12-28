@@ -177,7 +177,7 @@ def show_notebook(parent):
         engine = fields["engine"].get()
         source_label.set("Bundle folder" if engine == "render-only" else "Source PDF")
         hint.set({"auto": "Scans may start OCRia. Choose digital to avoid inference.",
-                  "digital": "Use embedded text and PDF figures.",
+                  "digital": "No OCR. Check source clips for math and mixed content.",
                   "ocria": "Use local OCRia. Check model setup with Plan only.",
                   "render-only": "Reuse a saved transcription without inference."}[engine])
         verify.configure(state="normal" if engine == "ocria" else "disabled")
