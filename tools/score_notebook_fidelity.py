@@ -983,13 +983,16 @@ def _split_top_level_additive(tokens):
             if cur:
                 terms.append((sign, tuple(cur)))
                 cur = []
+            elif terms or sign == "-":
+                return None
             sign = tok
         else:
             cur.append(tok)
     if depth != 0:
         return None
-    if cur:
-        terms.append((sign, tuple(cur)))
+    if not cur:
+        return None
+    terms.append((sign, tuple(cur)))
     return terms
 
 
@@ -1000,11 +1003,14 @@ def _bounded_algebraic_equiv(ref_toks, hyp_toks):
             return True
         if len(a) >= 5 and a[0] == "-" and a[1] == r"\frac" and len(b) >= 5 and b[0] == r"\frac":
             an, ai = _extract_brace_arg(a, 2)
-            ad, _ = _extract_brace_arg(a, ai)
+            ad, end_a = _extract_brace_arg(a, ai)
             bn, bi = _extract_brace_arg(b, 1)
-            bd, _ = _extract_brace_arg(b, bi)
-            if an is not None and bn is not None and ad == bd and ("-",) + an == bn:
-                return True
+            bd, end_b = _extract_brace_arg(b, bi)
+            # Moving a minus into a sum changes only its first term. Restrict
+            # this shortcut to a single atom and consume both entire sides,
+            # including the absence of trailing powers or additional terms.
+            return bool(an and len(an) == 1 and an[0].isalnum() and ad and ad == bd
+                        and ("-",) + an == bn and end_a == len(a) and end_b == len(b))
         if len(b) >= 5 and b[0] == "-" and b[1] == r"\frac" and len(a) >= 5 and a[0] == r"\frac":
             return side_equiv(b, a)
         ta = _split_top_level_additive(a)
@@ -1292,6 +1298,12 @@ def classify_equation_pair(ref_raw, hyp_raw, *, source_is_wrong=None):
         axis_a = "math_rewrite"
     else:
         axis_a = "error"
+        if not faults and "_" in ref_unboxed:
+            def indexed_symbols(tokens):
+                return Counter((tokens[i-1], _extract_brace_arg(tokens,i+1)[0])
+                               for i,t in enumerate(tokens) if i and t == "_")
+            if indexed_symbols(ref_unboxed) != indexed_symbols(hyp_unboxed):
+                faults.append("subscript_attachment_mismatch")
 
     return {
         "source_fidelity": axis_a,
