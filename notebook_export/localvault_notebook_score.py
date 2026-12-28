@@ -63,6 +63,28 @@ def normalize(value):
     out = []
     i = 0
     while i < len(result):
+        if (
+            result[i] == "^"
+            and i + 1 < len(result)
+            and result[i + 1] == r"\prime"
+            and out
+            and out[-1] != "{"
+        ):
+            out.append("'")
+            i += 2
+            continue
+        if (
+            result[i] == "^"
+            and i + 3 < len(result)
+            and result[i + 1] == "{"
+            and result[i + 2] == r"\prime"
+            and result[i + 3] == "}"
+            and out
+            and out[-1] != "{"
+        ):
+            out.append("'")
+            i += 4
+            continue
         out.append(result[i])
         if (
             (result[i] in ("_", "^") or result[i] in UNARY_ACCENTS)

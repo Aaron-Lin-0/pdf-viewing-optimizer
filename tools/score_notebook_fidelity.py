@@ -56,7 +56,8 @@ _MD_PIPE_TABLE_RE = re.compile(
     r"[ \t]*\|?[ \t]*:?-{2,}:?[ \t]*(?:\|[ \t]*:?-{2,}:?[ \t]*)+\|?[ \t]*"
     r"(?:\n[ \t]*\|?[^\n|]+\|[^\n]*)*"
 )
-_LATEX_TABULAR_RE = re.compile(r"\\begin\{(?:tabular\*?|longtable)\}")
+_LATEX_TABULAR_RE = re.compile(r"\\begin\{(?:tabular\*?|tabularx|tabulary|longtable|supertabular)\}")
+_LATEX_UNWRAPPED_ARRAY_RE = re.compile(r"\\begin\{array\}")
 _HTML_IMG_RE = re.compile(r"<img\b", re.I)
 _OUTER_MD_FENCE_RE = re.compile(r"^\s*\x60{3}markdown[ \t]*\n(.*?)\n\x60{3}\s*$", re.I | re.S)
 _NUM_TOKEN_RE = re.compile(r"[-+]?\d+(?:\.\d+)?")
@@ -64,7 +65,7 @@ _TABLE_BENIGN_TAGS = {"b", "strong", "i", "em", "u", "mark", "span", "sub", "sup
 _TABLE_SECTION_TAGS = {"thead", "tbody", "tfoot"}
 _TABLE_ALL_SUPPORTED_TAGS = _TABLE_BENIGN_TAGS | _TABLE_SECTION_TAGS | {"table", "tr", "th", "td", "caption"}
 _MULTILINE_ENV_RE = re.compile(
-    r"^\\begin\{(aligned|gathered|align\*?|gather\*?|split)\}(.*)\\end\{\1\}$",
+    r"^\\begin\{(aligned|gathered|align\*?|gather\*?|multline\*?|split)\}(.*)\\end\{\1\}$",
     re.S,
 )
 _AMBIGUOUS_DASHES = ("\u2010", "\u2011", "\u2012", "\u2013", "\u2014")
@@ -447,7 +448,7 @@ def _split_math_lines(expr):
     n = len(body)
     while i < n:
         if body[i : i + 2] == r"\\" and depth == 0:
-            line = "".join(cur).replace("&", " ").strip()
+            line = "".join(cur).strip()
             if line:
                 lines.append(line)
             cur = []
@@ -465,10 +466,13 @@ def _split_math_lines(expr):
         elif body[i] == "}":
             depth = max(0, depth - 1)
             cur.append(body[i])
+        elif body[i] == "&" and depth == 0 and m and (i == 0 or body[i-1] != "\\"):
+            # Strip top-level alignment tabs only; preserve column separators inside matrices/cases/arrays.
+            cur.append(" ")
         else:
             cur.append(body[i])
         i += 1
-    tail = "".join(cur).replace("&", " ").strip()
+    tail = "".join(cur).strip()
     if tail:
         lines.append(tail)
     return lines
@@ -736,17 +740,6 @@ def parse_page(raw):
     parsed_tables = [_parse_html_table(t) for t in table_blocks]
     body = _TABLE_RE.sub(" ", body)
 
-    # Detect unsupported/unscored structures left in the remaining body text
-    unsupported_structures = []
-    if _UNCLOSED_TABLE_RE.search(body):
-        unsupported_structures.append("unclosed_html_table")
-    if _MD_PIPE_TABLE_RE.search(body):
-        unsupported_structures.append("markdown_pipe_table")
-    if _LATEX_TABULAR_RE.search(body):
-        unsupported_structures.append("latex_tabular")
-    if _HTML_IMG_RE.search(body):
-        unsupported_structures.append("html_img_tag")
-
     raw_math = []
     eq_strings = []
     for match in MATH.finditer(body):
@@ -755,6 +748,17 @@ def parse_page(raw):
         eq_strings.extend(_split_math_lines(val))
 
     remainder = MATH.sub(" ", body)
+
+    # Detect unsupported/unscored structures left in the remaining body text
+    unsupported_structures = []
+    if _UNCLOSED_TABLE_RE.search(body):
+        unsupported_structures.append("unclosed_html_table")
+    if _MD_PIPE_TABLE_RE.search(body):
+        unsupported_structures.append("markdown_pipe_table")
+    if _LATEX_TABULAR_RE.search(body) or _LATEX_UNWRAPPED_ARRAY_RE.search(remainder):
+        unsupported_structures.append("latex_tabular")
+    if _HTML_IMG_RE.search(body):
+        unsupported_structures.append("html_img_tag")
     unclosed_math = _has_unclosed_math_in_text(body)
     ambiguous_dashes = [ch for ch in _AMBIGUOUS_DASHES if ch in body]
     incomplete_sentinel = bool(re.search(r"\bNO_CONTENT_HERE\b", remainder))
@@ -1094,6 +1098,66 @@ def _canonicalize_numeric_fractions(tokens):
     return tuple(out)
 
 
+def _is_simple_atom_token(tok):
+    # Argument-taking macros are not standalone numerator/denominator atoms.
+    if tok.startswith("\\"):
+        return tok[1:] in (
+            "alpha beta gamma delta epsilon varepsilon zeta eta theta vartheta iota kappa lambda mu nu "
+            "xi pi varpi rho varrho sigma varsigma tau upsilon phi varphi chi psi omega "
+            "Gamma Delta Theta Lambda Xi Pi Sigma Upsilon Phi Psi Omega"
+        ).split()
+    return bool(re.fullmatch(r"[A-Za-z]|[1-9][0-9]*|0", tok))
+
+
+def _canonicalize_simple_atom_fractions(tokens):
+    """Canonicalize unambiguous single-atom ``\\frac{a}{b}`` and ``a/b`` forms.
+
+    Used strictly to avoid falsely emitting ``denominator_grouping_error`` /
+    ``not_equiv`` when a single-atom fraction is rendered with a slash. Compound
+    numerators/denominators (e.g. ``R/a+b``) are never rewritten.
+    """
+    out = []
+    i = 0
+    n = len(tokens)
+    while i < n:
+        tok = tokens[i]
+        if tok == r"\frac":
+            num, nxt = _extract_brace_arg(tokens, i + 1)
+            den, nxt2 = _extract_brace_arg(tokens, nxt) if num is not None else (None, nxt)
+            if (
+                num is not None
+                and den is not None
+                and len(num) == 1
+                and len(den) == 1
+                and _is_simple_atom_token(num[0])
+                and _is_simple_atom_token(den[0])
+                and den[0] != "0"
+            ):
+                out.append(("__ATOM_FRAC__", num[0], den[0]))
+                i = nxt2
+                continue
+        if tok == "/" and i > 0 and i + 1 < n:
+            left_ok = (i - 1 == 0) or (tokens[i - 2] in _SAFE_SLASH_LEFT)
+            right_ok = (i + 2 == n) or (tokens[i + 2] in _SAFE_SLASH_RIGHT)
+            ls = tokens[i - 1]
+            rs = tokens[i + 1]
+            if (
+                left_ok
+                and right_ok
+                and out
+                and out[-1] == ls
+                and _is_simple_atom_token(ls)
+                and _is_simple_atom_token(rs)
+                and rs != "0"
+            ):
+                out[-1] = ("__ATOM_FRAC__", ls, rs)
+                i += 2
+                continue
+        out.append(tok)
+        i += 1
+    return tuple(out)
+
+
 def _is_integer_arithmetic_false(tokens):
     expr = "".join(tokens)
     m = re.fullmatch(r"(-?\d{1,12})(\+|-|\\times|\\cdot|\*)(-?\d{1,12})=(-?\d{1,24})", expr)
@@ -1200,7 +1264,10 @@ def classify_equation_pair(ref_raw, hyp_raw, *, source_is_wrong=None):
     hyp_struct = _extract_fractions_and_slashes(hyp_unboxed)
     equal_by_numeric_fraction = (
         (ref_struct["fracs"] or hyp_struct["fracs"] or ref_struct["slashes"] or hyp_struct["slashes"])
-        and _canonicalize_numeric_fractions(ref_unboxed) == _canonicalize_numeric_fractions(hyp_unboxed)
+        and (
+            _canonicalize_numeric_fractions(ref_unboxed) == _canonicalize_numeric_fractions(hyp_unboxed)
+            or _canonicalize_simple_atom_fractions(ref_unboxed) == _canonicalize_simple_atom_fractions(hyp_unboxed)
+        )
     )
     if not equal_by_numeric_fraction:
         if ref_struct["fracs"] != hyp_struct["fracs"]:
@@ -1304,6 +1371,14 @@ def classify_equation_pair(ref_raw, hyp_raw, *, source_is_wrong=None):
                                for i,t in enumerate(tokens) if i and t == "_")
             if indexed_symbols(ref_unboxed) != indexed_symbols(hyp_unboxed):
                 faults.append("subscript_attachment_mismatch")
+        if not faults and ("^" in ref_unboxed or "^" in hyp_unboxed):
+            def exponent_symbols(tokens):
+                return Counter((tokens[i-1], _extract_brace_arg(tokens,i+1)[0])
+                               for i,t in enumerate(tokens) if i and t == "^")
+            if exponent_symbols(ref_unboxed) != exponent_symbols(hyp_unboxed):
+                faults.append("exponent_attachment_mismatch")
+        if not faults and Counter(ref_unboxed) == Counter(hyp_unboxed) and ref_unboxed != hyp_unboxed:
+            faults.append("term_order_mismatch")
 
     return {
         "source_fidelity": axis_a,

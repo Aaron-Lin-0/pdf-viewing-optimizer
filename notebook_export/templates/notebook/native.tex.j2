@@ -136,6 +136,13 @@
     \fi
     \ifstrequal{#4}{0}{}{\par\textbf{Uncertain crop:} Verify boundaries and labels against the original source.}
   \end{minipage}}%
+<% if use_outer_multicol %>
+  % An unsplittable block taller than half the text area can exceed
+  % the shortened column under a chapter heading.
+  \ifdim\dimexpr\ht\lv@figbox+\dp\lv@figbox\relax>.5\textheight
+    \ifdim\dimexpr\ht\lv@figbox+\dp\lv@figbox\relax>\@colroom\clearpage\fi
+  \fi
+<% endif %>
   \Needspace{\dimexpr\ht\lv@figbox+\dp\lv@figbox\relax}
   \noindent\usebox{\lv@figbox}\par
 }
@@ -157,6 +164,7 @@
 \usepackage[unicode,hidelinks,bookmarksopen]{hyperref}
 \usepackage{bookmark}
 \begin{document}
+\setlength{\emergencystretch}{2em}
 \title{<< title >>}
 \author{}
 \date{}
