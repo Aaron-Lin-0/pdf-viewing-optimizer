@@ -21,7 +21,18 @@ from .localvault_utils import safe_load_json_cache
 from .localvault_notebook_vision import image_part
 from .localvault_utils import atomic_write_json, atomic_write_text, compute_content_hash
 
-MATH = re.compile(r"(?<!\\)\$\$(.+?)(?<!\\)\$\$|(?<!\\)\$([^$\n]+?)(?<!\\)\$", re.S)
+MATH = re.compile(
+    r"(?<!\\)\$\$(.+?)(?<!\\)\$\$|(?<!\\)\$([^$\n]+?)(?<!\\)\$"
+    r"|(?<!\\)\\\[(.+?)(?<!\\)\\\]|(?<!\\)\\\((.+?)(?<!\\)\\\)", re.S)
+
+
+def math_value(match):
+    return next(part for part in match.groups() if part is not None)
+
+
+def display_math(match):
+    return match[1] is not None or match[3] is not None
+
 _LV_FIGURE_COMMENT_RE = re.compile(r"<!--\s*lv-figure\s*:.*?-->", re.I | re.S)
 # https://huggingface.co/prithivMLmods/OCRia-1-GGUF
 FILES = {
@@ -51,7 +62,7 @@ def rows_from_markdown(markdown):
     pos = 0
     for match in MATH.finditer(markdown):
         labels(markdown[pos:match.start()])
-        rows.append({"kind": "math", "value": (match[1] or match[2]).strip()})
+        rows.append({"kind": "math", "value": math_value(match).strip()})
         pos = match.end()
     labels(markdown[pos:])
     return rows

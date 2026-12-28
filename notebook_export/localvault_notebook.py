@@ -1013,7 +1013,7 @@ def build_sources(
                 label = checks.source_caption(cleaned_md, marker)
                 if label and fig.source == "native-band":
                     fig.caption_label = label
-                if label and not has_edit and not marker.is_mermaid and not entry.get("digital"):
+                if label and fig.figure_id not in (figure_overrides or {}) and not marker.is_mermaid and not entry.get("digital"):
                     fig.caption_label = label
                     fig.display_caption = "Source diagram. See the accompanying caption below."
                     caption_checks.append(f"{fig.figure_id}: check the diagram against {label}. "

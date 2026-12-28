@@ -135,3 +135,19 @@ class IntegrityTests(unittest.TestCase):
             self.assertEqual(chosen["attempt_history"]["source_sha256"],"a"*64)
             self.assertEqual(len(chosen["attempt_history"]["attempts"]),3)
             self.assertEqual(session.post.call_count,3)
+
+    def test_brackets_and_bad_confidence(self):
+        from notebook_export import accuracy
+        from tools.score_notebook_fidelity import evaluate
+        raw = r"$$a=1$$ and \[b=-2\] plus \(c=3\)"
+        self.assertEqual(accuracy.equations(raw),["a=1","b=-2","c=3"])
+        self.assertEqual(accuracy.retry_omissions(raw.replace("-2","2"),[raw]),["b=-2"])
+        report=evaluate(dict(source_sha256="a"*64,pages={"1":dict(raw_markdown=raw)}),
+                        dict(source_sha256="a"*64,independently_reviewed=True,
+                             pages={"1":dict(kind="handwritten",markdown=raw.replace("-2","2"))}))
+        self.assertLess(report["metrics"]["exact_equation_recall"],1)
+        text='<!-- lv-figure: {"bbox":[100,200,300,400],"confidence":"high"} -->\n![drawing: line]'
+        for _ in range(2):
+            marker,=figures.extract_figure_markers(text,1)
+            self.assertTrue(marker.has_explicit_box)
+            self.assertIsNone(marker.bbox)

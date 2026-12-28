@@ -60,6 +60,10 @@ def focused_pass(doc, pages, cache, spec, *, thorough=True, verifier=None, retry
     jobs = []
     for n, entry in pages.items():
         config.check_cancelled()
+        if entry.get("incomplete") and retry_box:
+            warning = f"Page {n}: requested crop skipped because the main transcription is incomplete."
+            entry.setdefault("warnings", []).append(warning)
+            print(warning, flush=True)
         if entry.get("incomplete") or (thorough and not retry_box and not disputed(entry)):
             continue
         with closing(doc[n-1]) as page:

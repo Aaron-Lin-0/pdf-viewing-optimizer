@@ -307,6 +307,9 @@ def extract_figure_markers(markdown: str, default_page: int) -> list[FigureMarke
                 has_box = True
             except ValueError:
                 bbox = None
+        confidence = data.get("confidence", .9 if has_box else 0.) if isinstance(data, dict) else 0.
+        if type(confidence) not in (float, int) or not 0 <= confidence <= 1:
+            confidence, has_box, bbox = 0., True, None
         page_num = data.get("page", default_page) if isinstance(data, dict) else default_page
         if type(page_num) is not int or page_num < 1:
             page_num = default_page
@@ -332,7 +335,7 @@ def extract_figure_markers(markdown: str, default_page: int) -> list[FigureMarke
                 y_hint=_line_y_hint(markdown, span_start),
                 source_span=(span_start, span_end),
                 marker_id=str(data.get("id") or "") if isinstance(data, dict) else "",
-                confidence=float(data.get("confidence", 0.9 if has_box else 0.0)) if isinstance(data, dict) else 0.0,
+                confidence=float(confidence),
                 uncertain=bool(data.get("uncertain", False)) if isinstance(data, dict) else False,
                 has_explicit_box=has_box or (isinstance(data, dict) and "bbox" in data),
                 raw_text=markdown[span_start:span_end],

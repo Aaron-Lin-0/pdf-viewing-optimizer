@@ -52,17 +52,17 @@ def load_decisions(path, digest, pages):
 
 
 def equations(text):
-    from .localvault_ocria_benchmark import MATH
-    return [m[1] or m[2] for m in MATH.finditer(text) if m[1] or "=" in m[2]]
+    from .localvault_ocria_benchmark import MATH, math_value, display_math
+    return [math_value(m) for m in MATH.finditer(text) if display_math(m) or "=" in math_value(m)]
 
 
 def retry_omissions(selected, attempts):
     """Compare intact equations only, without treating a failed draft as truth."""
-    from .localvault_ocria_benchmark import MATH
+    from .localvault_ocria_benchmark import MATH, math_value
 
     def formulas(raw):
         for match in MATH.finditer(raw):
-            expr = (match[1] or match[2]).strip()
+            expr = math_value(match).strip()
             if expr:
                 yield expr
 
@@ -171,14 +171,14 @@ def numeric_table(text):
 
 def math_checks(text):
     issues = []
-    from .localvault_ocria_benchmark import MATH
-    spans = (m for m in MATH.finditer(text) if m[1] or "=" in m[2])
+    from .localvault_ocria_benchmark import MATH, math_value, display_math
+    spans = (m for m in MATH.finditer(text) if display_math(m) or "=" in math_value(m))
     for index, match in enumerate(spans, 1):
-        expr = match[1] or match[2]
+        expr = math_value(match)
         stripped = re.sub(r"\\(?:quad|qquad|,|;|!)", "", expr).strip()
         if re.search(r"(?:[=+*/−-]|\\(?:times|cdot|frac))$", stripped):
             # Inline formulas may continue directly in prose, e.g. "$x =$ length".
-            prose_continues = (not match[1] and stripped.endswith(("+", "="))
+            prose_continues = (not display_math(match) and stripped.endswith(("+", "="))
                                and re.match(r"[ \t]+[^\W\d_]", text[match.end():]))
             if not prose_continues:
                 issues.append(f"Equation {index} ends in an operator. Check for a missing term.")

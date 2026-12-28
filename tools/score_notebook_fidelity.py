@@ -12,7 +12,7 @@ if __package__ in ("", None):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from notebook_export.localvault_notebook_score import normalize
-from notebook_export.localvault_ocria_benchmark import MATH
+from notebook_export.localvault_ocria_benchmark import MATH, math_value
 
 
 def distance(a, b):
@@ -40,7 +40,7 @@ def distance(a, b):
 
 def parts(raw):
     text = unicodedata.normalize("NFC", raw.replace("\r\n","\n"))
-    formulas = [normalize(m[1] or m[2]) for m in MATH.finditer(text)]
+    formulas = [normalize(math_value(m)) for m in MATH.finditer(text)]
     text = MATH.sub(" ", text)
     text = re.sub(r"<!--.*?-->|!\[[^\]]*\](?:\([^)]*\))?|<[^>]*>", " ", text, flags=re.S)
     text = re.sub(r"(?m)^(\x60{3}(?:markdown)?|#{1,6}\s+)", "", text)

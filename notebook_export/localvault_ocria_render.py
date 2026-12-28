@@ -387,8 +387,8 @@ def convert(markdown, warnings, *, figure_markers=None, resolved_figures=None, f
     matrices = {}
 
     def math_span(match):
-        display = match[1] is not None
-        value = (match[1] or match[2]).strip()
+        display = backend.display_math(match)
+        value = backend.math_value(match).strip()
         # Repair only a complete, redundant display wrapper. Keep its inner
         # expression subject to exactly the same allowlist as direct input.
         if display and value.startswith(r"\[") and value.endswith(r"\]") and not re.search(
