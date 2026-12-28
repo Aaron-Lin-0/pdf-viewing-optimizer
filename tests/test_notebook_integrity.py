@@ -65,3 +65,34 @@ class IntegrityTests(unittest.TestCase):
                 book.build(self.pdf,self.root/"restored",engine="ocria")
             self.assertEqual(infer.call_count,1)
             self.assertEqual((self.root/"restored/source-1.md").read_text(),"FIRST FILE")
+
+    def bundle(self,raw,**extra):
+        cache=self.root/"bundle"
+        cache.mkdir()
+        (cache/"review.json").write_text(json.dumps(dict(engine="ocria",source=str(self.pdf),
+            source_sha256=digest(self.pdf),pages={"1":dict(page=1,raw_markdown=raw,**extra)})))
+        return cache
+
+    @staticmethod
+    def red(pdf):
+        import numpy as np
+        with pymupdf.open(pdf) as doc:
+            for page in doc:
+                pix=page.get_pixmap()
+                pixels=np.frombuffer(pix.samples,np.uint8).reshape(-1,3)
+                if ((pixels[:,0]>180)&(pixels[:,1]<70)&(pixels[:,2]<70)).sum()>50:
+                    return True
+        return False
+
+    @unittest.skipUnless(shutil.which("xelatex") and shutil.which("pandoc"),"TeX required")
+    def test_original_beats_neighbor_png(self):
+        cache=self.bundle("![drawing: plot]",incomplete=True)
+        for path in [self.root/"source-1.png",cache/"source-1.png"]:
+            Image.new("RGB",(96,96),"green").save(path)
+        for mode in ("auto","appendix"):
+            dest=self.root/mode
+            book.build(None,dest,from_cache=cache,figure_mode=mode)
+            self.assertTrue(self.red(dest/"notebook.pdf"))
+        self.pdf.rename(self.root/"unavailable.pdf")
+        with self.assertRaisesRegex(ValueError,"original PDF"):
+            book.build(None,self.root/"without",from_cache=cache)

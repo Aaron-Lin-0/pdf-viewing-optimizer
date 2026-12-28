@@ -576,9 +576,11 @@ class NotebookRenderingTests(unittest.TestCase):
         (e2e / "book").mkdir(parents=True)
         (e2e / "input").mkdir(parents=True)
         (e2e / "page-22").mkdir(parents=True)
-        pdf_path = self._make_blank_pdf("lecture.pdf", num_pages=22)
-        sha = hashlib.sha256(pdf_path.read_bytes()).hexdigest()
+        pdf_path = self.root/"lecture.pdf"
         self._make_diagram_png(e2e / "input" / "22.png", box=(150, 120, 450, 340))
+        with Image.open(e2e/"input/22.png") as diagram, Image.new("RGB",diagram.size,"white") as blank:
+            blank.save(pdf_path,save_all=True,append_images=[blank]*20+[diagram.convert("RGB")])
+        sha = hashlib.sha256(pdf_path.read_bytes()).hexdigest()
         raw22 = (
             "# <u>Harmonic Oscillator</u>\n\n"
             "<!-- lv-figure: {\"page\":22,\"bbox\":[150,120,450,340],\"kind\":\"drawing\",\"caption\":\"Bond\"} -->\n"
@@ -677,7 +679,7 @@ class NotebookRenderingTests(unittest.TestCase):
         raw = "# Notes\n\n![drawing: Fig A]\n\nMiddle text.\n\n![drawing: Fig B]"
         (bundle / "review.json").write_text(
             json.dumps({
-                "source": "blank.pdf",
+                "source": str(self._make_blank_pdf("blank.pdf", 1)),
                 "engine": "ocria",
                 "outline": {"1": {"chapter": "Blank", "section": "Diagrams"}},
                 "pages": {"1": {"page": 1, "raw_markdown": raw, "rows": ocria.rows_from_markdown(raw), "warnings": []}},

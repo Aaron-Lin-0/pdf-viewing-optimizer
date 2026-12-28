@@ -187,7 +187,7 @@ def _save_deduplicated_source_page(
     dest = assets_dir / f"source-p{page_num}.png"
     if dest.is_file():
         return dest
-    if page_images and page_num in page_images and Path(page_images[page_num]).is_file():
+    if doc is None and page_images and page_num in page_images and Path(page_images[page_num]).is_file():
         with Image.open(page_images[page_num]) as img:
             tmp = dest.with_suffix(".png.tmp")
             img.save(tmp, format="PNG")
@@ -957,11 +957,13 @@ def build_sources(
             resolved_figs = []
             figure_widths = {}
 
+            if markers and doc is None and not (page_images and n in page_images):
+                raise ValueError(f"Page {n} needs the original PDF for figures. Supply it with --from-cache.")
             if markers:
                 owned_img = None
                 page_info = None
                 try:
-                    if (accuracy == "fast" or doc is None) and page_images and n in page_images and Path(page_images[n]).is_file():
+                    if doc is None and page_images and n in page_images and Path(page_images[n]).is_file():
                         owned_img = Image.open(page_images[n]).convert("RGB")
                     elif rasters:
                         owned_img = rasters.image(doc, n, "figure")
@@ -1287,7 +1289,7 @@ def build_sources(
                             body_md.append("**Check source** " + value)
                     else:
                         if image is None:
-                            if (accuracy == "fast" or doc is None) and page_images and n in page_images and Path(page_images[n]).is_file():
+                            if doc is None and page_images and n in page_images and Path(page_images[n]).is_file():
                                 image = Image.open(page_images[n]).convert("RGB")
                             elif doc is not None:
                                 with closing(doc[n - 1]) as page:
@@ -1821,7 +1823,9 @@ def build(
                 figure_mode=figure_mode,
                 figure_overrides=figure_overrides,
                 figure_fallback=figure_fallback,
-                page_images=cached.page_images,
+                # File names discovered in legacy folders do not bind pixels
+                # to a PDF digest and page. Keep discovery out of publication.
+                page_images=None,
                 vision_fallback=None,
                 diag_dir=destination.parent,
                 review_extra={
