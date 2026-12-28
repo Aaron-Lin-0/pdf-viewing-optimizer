@@ -7,17 +7,17 @@ import re
 
 from .localvault_notebook_score import normalize
 
-MODES = ("fast", "thorough", "fidelity-first")
+MODES = ("fast-unverified", "fast", "thorough", "fidelity-first")
+ADVANCED_MODES = ("thorough", "fidelity-first")
+FAST_MODES = ("fast-unverified", "fast")
+ITEM_ACTIONS = ("accept_suggestion", "edit", "ignore_warning", "keep_source_clip", "source_confirm")
 
 
 def fingerprint(text):
     return sha256(text.encode("utf-8")).hexdigest()
 
 
-def load_decisions(path, digest, pages):
-    if not path:
-        return {}
-
+def _parse_decisions_file(path, digest, pages):
     def unique(pairs):
         result = {}
         for key, value in pairs:
@@ -27,9 +27,69 @@ def load_decisions(path, digest, pages):
         return result
 
     data = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=unique)
-    if (not isinstance(data, dict) or data.get("schema") != 1 or not digest
+    if (not isinstance(data, dict) or data.get("schema") not in (1, 2) or not digest
             or data.get("source_sha256") != digest or not isinstance(data.get("pages"), dict)):
-        raise ValueError("Review decisions require the matching source PDF and schema 1.")
+        raise ValueError("Review decisions require the matching source PDF and schema 1 or 2.")
+    return data
+
+
+def _validate_item_decision(item_id, item, pages):
+    if not isinstance(item_id, str) or not item_id or len(item_id) > 200:
+        raise ValueError(f"Invalid review item ID: {item_id!r}")
+    if not isinstance(item, dict):
+        raise ValueError(f"Invalid review item entry for {item_id}.")
+    page = item.get("page")
+    if type(page) is not int or page not in pages:
+        raise ValueError(f"Review item {item_id} page {page!r} is outside this selection.")
+    raw = pages[page].get("raw_markdown")
+    if not isinstance(raw, str) or item.get("raw_sha256") != fingerprint(raw):
+        raise ValueError(f"Transcription changed on page {page} for item {item_id}. Review again.")
+    expr = item.get("original_expr")
+    if expr is not None and not isinstance(expr,str):
+        raise ValueError(f"Invalid equation on item {item_id}.")
+    action = item.get("action")
+    if action not in ITEM_ACTIONS:
+        raise ValueError(f"Unknown review item action {action!r} for {item_id}.")
+    if item.get("verified") is True:
+        raise ValueError(f"Review item {item_id} cannot self-assert verified=true.")
+    if item.get("item_kind") == "equation" and item.get("anchor_sha256"):
+        rows = pages[page].get("inspection", {}).get("math_review", [])
+        matched = [row for row in rows if row.get("expression")==expr and
+                   fingerprint(f"equation|{page}|{row.get('equation',0)}|{expr}") == item["anchor_sha256"]]
+        if len(matched)!=1:
+            raise ValueError(f"Equation anchor changed for {item_id}. Review again.")
+        row = matched[0]
+        alternatives = row.get("alternatives") or []
+        if action == "accept_suggestion" and (len(alternatives)!=1 or
+                item.get("suggestion") != alternatives[0].get("expression")):
+            raise ValueError(f"Suggestion changed for {item_id}. Review again.")
+        boxes = row.get("source_boxes") or []
+        if not boxes and len(alternatives)==1 and alternatives[0].get("bbox"):
+            boxes = [alternatives[0]["bbox"]]
+        if item.get("source_bbox") is not None and (len(boxes)!=1 or item["source_bbox"]!=list(boxes[0])):
+            raise ValueError(f"Source region changed for {item_id}. Review again.")
+    if action == "edit":
+        edited = item.get("replacement")
+        if not isinstance(edited, str) or not edited.strip():
+            raise ValueError(f"Missing replacement text for edited item {item_id}.")
+    if action == "accept_suggestion":
+        suggestion = item.get("suggestion")
+        if not isinstance(suggestion, str) or not suggestion.strip():
+            raise ValueError(f"Item {item_id} has no suggestion to accept.")
+    box = item.get("source_bbox")
+    if box is not None:
+        if (not isinstance(box, list) or len(box) != 4
+                or any(type(v) not in (int, float) for v in box)
+                or not (0 <= box[0] < box[2] <= 1000 and 0 <= box[1] < box[3] <= 1000)):
+            raise ValueError(f"Invalid source_bbox on review item {item_id}.")
+    return item
+
+
+def load_decisions(path, digest, pages):
+    if not path:
+        return {}
+
+    data = _parse_decisions_file(path, digest, pages)
     results = {}
     for key, decision in data["pages"].items():
         if not re.fullmatch("[1-9][0-9]{0,7}", key) or int(key) not in pages:
@@ -48,7 +108,26 @@ def load_decisions(path, digest, pages):
                              else {"action", "raw_sha256"}):
             raise ValueError(f"Unexpected review fields on page {key}.")
         results[int(key)] = decision
+    if data["schema"] == 2 and "items" in data:
+        if not isinstance(data["items"], dict):
+            raise ValueError("Review items must be a JSON object.")
+        for item_id, item in data["items"].items():
+            _validate_item_decision(item_id, item, pages)
     return results
+
+
+def load_item_decisions(path, digest, pages):
+    """Load validated schema-2 item-level review decisions; empty dict for schema 1."""
+    if not path:
+        return {}
+    data = _parse_decisions_file(path, digest, pages)
+    if data["schema"] != 2:
+        return {}
+    raw_items = data.get("items", {})
+    if not isinstance(raw_items, dict):
+        raise ValueError("Review items must be a JSON object.")
+    return {item_id: _validate_item_decision(item_id, item, pages)
+            for item_id, item in raw_items.items()}
 
 
 _METADATA_RE = re.compile(r"<!--.*?-->|!\[(?:\\.|[^\]\n])*\](?:\([^)\n]*\))?", re.S)

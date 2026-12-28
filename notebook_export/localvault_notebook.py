@@ -232,18 +232,29 @@ def _read_utf8_text(path: Path, context: str) -> str:
         ) from exc
 
 
+def _rows_fingerprint(rows: list[dict[str, Any]]) -> str:
+    import hashlib
+    payload = json.dumps(rows, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def _validate_page_raw_and_rows(
     entry: dict[str, Any],
     n: int,
     *,
     engine: str,
     source_path: Optional[Path] = None,
+    rebuild_rows_from_raw: bool = False,
 ) -> None:
     """Validate raw Markdown SHA-256 and canonical derived rows agreement for a cached page.
 
     Raises ValueError on digest mismatch, malformed rows, or unexplained disagreement.
     Preserves older legitimate CRLF/LF bundles and recognizes legacy pre-repair caption-math
     rows explicitly (regenerating canonical rows with a warning and preserving previous_rows).
+    When ``rebuild_rows_from_raw=True`` is explicitly opted in, derived rows that disagree with
+    digest-verified raw Markdown are rebuilt into memory only (never modifying the source bundle),
+    recording ``legacy_rows_mismatch`` and keeping ``verified=False``. Unverified or mismatched
+    raw Markdown ALWAYS fails closed.
     """
     from . import localvault_ocria_benchmark as ocria
 
@@ -254,7 +265,7 @@ def _validate_page_raw_and_rows(
         if not isinstance(raw, str):
             raise ValueError(f"Cached raw Markdown on page {n}{where} is not text.{recovery}")
         if "raw_sha256" not in entry:
-            entry.setdefault("raw_provenance", "unavailable")
+            entry["raw_provenance"] = "unavailable"
         else:
             expected = entry.get("raw_sha256")
             if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
@@ -273,6 +284,8 @@ def _validate_page_raw_and_rows(
 
     if "rows" in entry:
         rows = entry["rows"]
+        if "rows_sha256" in entry and entry["rows_sha256"] != _rows_fingerprint(rows):
+            raise ValueError(f"Derived rows digest mismatch on page {n}{where}.{recovery}")
         if not isinstance(rows, list) or not all(
             isinstance(r, dict) and isinstance(r.get("kind"), str) and isinstance(r.get("value"), str)
             for r in rows
@@ -294,10 +307,49 @@ def _validate_page_raw_and_rows(
                     )
                     if note not in entry.setdefault("warnings", []):
                         entry["warnings"].append(note)
+                elif rebuild_rows_from_raw:
+                    if entry.get("raw_provenance") != "verified":
+                        raise ValueError(
+                            f"Cannot rebuild cached derived rows on page {n}{where}: "
+                            "raw Markdown is not digest-verified (missing or unverified raw_sha256). "
+                            "Historical tamper cannot be ruled out; re-run OCR in a new folder."
+                        )
+                    entry["previous_rows"] = rows
+                    entry["rows"] = canonical
+                    entry["rows_provenance"] = "rebuilt_from_verified_raw"
+                    entry["rows_sha256"] = _rows_fingerprint(canonical)
+                    entry["legacy_rows_mismatch"] = {
+                        "page": n,
+                        "raw_sha256": entry["raw_sha256"],
+                        "previous_row_count": len(rows),
+                        "rebuilt_row_count": len(canonical),
+                        "previous_rows_sha256": _rows_fingerprint(rows),
+                        "rebuilt_rows_sha256": _rows_fingerprint(canonical),
+                        "reason": "legacy_schema_or_unverified_rows_disagreement",
+                        "tamper_distinguishable": False,
+                        "verified": False,
+                    }
+                    note = (
+                        f"Page {n}: derived rows rebuilt from verified raw Markdown into a new output "
+                        "(legacy mismatch recorded; original bundle unchanged; NOT verified)."
+                    )
+                    if note not in entry.setdefault("warnings", []):
+                        entry["warnings"].append(note)
                 else:
+                    can_rebuild = entry.get("raw_provenance") == "verified"
+                    hint = (
+                        " Because the bundle schema lacks a historical rows digest, tamper vs benign "
+                        "migration cannot be distinguished automatically. To explicitly rebuild derived "
+                        "rows from verified raw Markdown into a NEW output folder without modifying the "
+                        "original bundle, re-run with --from-cache <BUNDLE> --rebuild-rows-from-raw "
+                        "--output <NEW_FOLDER>."
+                        if can_rebuild
+                        else " Raw Markdown lacks a verified raw_sha256; keep the original intact and "
+                             "re-run OCR in a new folder."
+                    )
                     raise ValueError(
                         f"Cached derived rows disagree with raw Markdown on page {n}{where}; "
-                        "source and bundle retained untouched. Inspect the file or re-run OCR in a new folder."
+                        f"source and bundle retained untouched.{hint}"
                     )
             else:
                 entry.setdefault("rows_provenance", "verified")
@@ -306,7 +358,12 @@ def _validate_page_raw_and_rows(
         entry.setdefault("rows_provenance", "derived")
 
 
-def _load_review_bundle(folder: Path, *, extra_image_dirs: Optional[list[Path]] = None) -> CachedSource:
+def _load_review_bundle(
+    folder: Path,
+    *,
+    extra_image_dirs: Optional[list[Path]] = None,
+    rebuild_rows_from_raw: bool = False,
+) -> CachedSource:
     review_path = folder / "review.json"
     try:
         report = json.loads(review_path.read_text(encoding="utf-8"))
@@ -387,7 +444,9 @@ def _load_review_bundle(folder: Path, *, extra_image_dirs: Optional[list[Path]] 
     if not engine:
         engine = "ocria" if any("raw_markdown" in p for p in pages.values()) else "qwen"
     for n, entry in pages.items():
-        _validate_page_raw_and_rows(entry, n, engine=engine, source_path=review_path)
+        _validate_page_raw_and_rows(
+            entry, n, engine=engine, source_path=review_path, rebuild_rows_from_raw=rebuild_rows_from_raw
+        )
 
     outline_raw = report.get("outline") or {}
     if not isinstance(outline_raw, dict):
@@ -433,6 +492,7 @@ def load_cached_source(
     source_pdf: Optional[Path] = None,
     page_spec: Optional[str] = None,
     engine: str = "auto",
+    rebuild_rows_from_raw: bool = False,
 ) -> CachedSource:
     """Load cached transcriptions from .localvault_cache, Qwen pages/, trial, or E2E bundles."""
     from . import localvault_ocria_benchmark as ocria
@@ -467,10 +527,12 @@ def load_cached_source(
 
     # 1. E2E bundle root: book/review.json or page-*/raw.md + input/*.png
     if (path / "book" / "review.json").is_file():
-        cached = _load_review_bundle(path / "book", extra_image_dirs=[path])
+        cached = _load_review_bundle(
+            path / "book", extra_image_dirs=[path], rebuild_rows_from_raw=rebuild_rows_from_raw
+        )
     elif (path / "review.json").is_file():
         # 2. Direct book/output/trial-arm dir with review.json
-        cached = _load_review_bundle(path)
+        cached = _load_review_bundle(path, rebuild_rows_from_raw=rebuild_rows_from_raw)
     elif list(path.glob("page-*")):
         page_dirs = sorted(
             (p for p in path.iterdir() if p.is_dir() and re.fullmatch(r"page-\d+", p.name)),
@@ -515,7 +577,9 @@ def load_cached_source(
             entry["warnings"] = list(raw_warnings)
             src_label = entry_file if entry_file.is_file() else raw_source
             if "raw_markdown" in entry or "rows" in entry:
-                _validate_page_raw_and_rows(entry, n, engine="ocria", source_path=src_label)
+                _validate_page_raw_and_rows(
+                    entry, n, engine="ocria", source_path=src_label, rebuild_rows_from_raw=rebuild_rows_from_raw
+                )
                 pages[n] = entry
         if pages:
             cached = CachedSource(
@@ -568,7 +632,9 @@ def load_cached_source(
         arm_order = (engine,) if engine in ("ocria", "ista", "iq4") else ("ocria", "ista", "iq4")
         for arm in arm_order:
             if (path / arm / "review.json").is_file():
-                cached = _load_review_bundle(path / arm, extra_image_dirs=[path])
+                cached = _load_review_bundle(
+                    path / arm, extra_image_dirs=[path], rebuild_rows_from_raw=rebuild_rows_from_raw
+                )
                 break
 
     # 5. .localvault_cache/<sha256> root containing ocria/ or pages/
@@ -639,7 +705,9 @@ def load_cached_source(
                     continue
                 entry.setdefault("page", n)
                 entry["warnings"] = list(entry.get("warnings", []))
-                _validate_page_raw_and_rows(entry, n, engine="ocria")
+                _validate_page_raw_and_rows(
+                    entry, n, engine="ocria", rebuild_rows_from_raw=rebuild_rows_from_raw
+                )
                 pages[n] = entry
             if pages:
                 cached = CachedSource(
@@ -743,7 +811,9 @@ def load_cached_source(
 
     numbers = sorted(cached.pages)
     for n, entry in cached.pages.items():
-        _validate_page_raw_and_rows(entry, n, engine=cached.engine)
+        _validate_page_raw_and_rows(
+            entry, n, engine=cached.engine, rebuild_rows_from_raw=rebuild_rows_from_raw
+        )
     if cached.outline:
         cached.outline = _carry_outline_subset(cached.outline, numbers, cached.title)
     elif cached.source_pdf is not None and cached.source_pdf.is_file():
@@ -1057,6 +1127,101 @@ def extract_digital_pages(
     return pages
 
 
+def _apply_item_decisions(raw, page_num, page_items):
+    """Apply validated schema-2 item decisions without mutating the immutable raw source.
+
+    Returns ``(effective_raw, applied_records, require_original_hold, warnings)``.
+    """
+    figs_api = _get_figures_api()
+    from .localvault_ocria_benchmark import MATH, math_value
+    # Resolve against the original page, never against a preceding edit.
+    excluded = [m.span() for m in checks._METADATA_RE.finditer(raw)]
+    excluded.extend(m.span() for m in re.finditer(r"(?ms)^\x60{3}(?!markdown\b)[^\n]*\n.*?^\x60{3}[ \t]*$",raw))
+    matches = {}
+    for match in MATH.finditer(raw):
+        if not any(a < match.end() and match.start() < b for a,b in excluded):
+            matches.setdefault(math_value(match).strip(), []).append(match)
+    replacements = []
+    requested = Counter(item.get("original_expr") for _,item in page_items
+                        if item["action"] in ("accept_suggestion","edit","keep_source_clip"))
+    applied = []
+    warnings = []
+    require_hold = False
+    for item_id, item in page_items:
+        action = item["action"]
+        orig = item.get("original_expr")
+        hits = matches.get(orig, [])
+        anchor = hits[0] if len(hits)==1 and requested[orig]==1 else None
+        record = {
+            "item_id": item_id,
+            "action": action,
+            "verified": False,
+            "manual_source_confirmed": action == "source_confirm",
+            "original_expr": orig,
+            "replacement": item.get("replacement") or item.get("suggestion"),
+            "source_bbox": item.get("source_bbox"),
+            "provenance": item.get("provenance") or {},
+        }
+        if action == "ignore_warning":
+            record["decision_state"] = "ignored_warning"
+            record["applied"] = True
+        elif action == "source_confirm":
+            record["decision_state"] = "manual_source_confirmed"
+            record["applied"] = True
+        elif action in ("accept_suggestion", "edit"):
+            target = item["suggestion"] if action == "accept_suggestion" else item["replacement"]
+            record["decision_state"] = "accepted_suggestion" if action == "accept_suggestion" else "edited"
+            if anchor is not None:
+                start,end = anchor.span(anchor.lastindex)
+                replacements.append((start,end,target))
+                record["applied"] = True
+            else:
+                record["applied"] = False
+                msg = (
+                    f"Item {item_id}: original expression was absent or repeated; "
+                    "kept raw text unchanged for safety."
+                )
+                warnings.append(msg)
+        elif action == "keep_source_clip":
+            record["decision_state"] = "keep_source_clip"
+            box = item.get("source_bbox")
+            if box is not None and isinstance(orig, str) and orig:
+                safe_id = re.sub(r"[^A-Za-z0-9_-]+", "-", item_id)[:48]
+                marker = figs_api.format_figure_marker(
+                    page_num,
+                    tuple(float(v) for v in box),
+                    "Original source clip (unverified fallback)",
+                    kind="drawing",
+                    figure_id=safe_id,
+                )
+                replaced = anchor is not None
+                if replaced:
+                    replacements.append((*anchor.span(), "\n\n" + marker + "\n\n"))
+                record["applied"] = replaced
+                record["source_clip_fallback"] = True
+                if not replaced:
+                    require_hold = True
+                    warnings.append(
+                        f"Item {item_id}: could not uniquely anchor equation for source clip; "
+                        "holding original page fallback."
+                    )
+            else:
+                record["applied"] = False
+                record["source_clip_fallback"] = False
+                require_hold = True
+                warnings.append(
+                    f"Item {item_id}: no bounding box available for source clip; "
+                    "holding original page fallback."
+                )
+        if not record.get("applied") and action in ("edit", "accept_suggestion"):
+            record["decision_state"] = "unresolved"
+        applied.append(record)
+    effective = raw
+    for start,end,target in sorted(replacements,reverse=True):
+        effective = effective[:start]+target+effective[end:]
+    return effective, applied, require_hold, warnings
+
+
 def build_sources(
     folder,
     title,
@@ -1074,6 +1239,7 @@ def build_sources(
     figure_report=None,
     accuracy='fast',
     decisions=None,
+    item_decisions=None,
     placement_source=None,
     source_hash=None,
     rasters=None,
@@ -1083,6 +1249,8 @@ def build_sources(
     """Generate notebook.md and full LaTeX source without unconditional per-page breaks."""
     themes_api = _get_themes_api()
     figs_api = _get_figures_api()
+    advanced = accuracy in checks.ADVANCED_MODES
+    skip_verification = accuracy == "fast-unverified"
 
     if theme is None:
         resolved_theme = themes_api.load_theme("textbook")
@@ -1096,7 +1264,14 @@ def build_sources(
     if has_markdown_pages:
         from . import localvault_ocria_render as renderer
 
-    md = ["# " + title, "", "## Contents", ""]
+    md = ["# " + title, ""]
+    if skip_verification:
+        md.extend([
+            "> **UNVERIFIED FAST EXPORT.** Verification checks were skipped (distinct from ignored warnings). "
+            "Compare against the original PDF or re-run with `--accuracy thorough` from this saved bundle.",
+            "",
+        ])
+    md.extend(["## Contents", ""])
     body_md = []
     body_tex = []
     active = {}
@@ -1137,9 +1312,14 @@ def build_sources(
                 body_md.extend([f'<a id="{key}-{n}"></a>', "#" * level + " " + name])
                 heading_emitted = True
 
+        if skip_verification and n == first_page_num:
+            body_tex.append(
+                r"\noindent\textbf{UNVERIFIED FAST EXPORT.} "
+                r"Detailed checks skipped. Compare with the original PDF before use.\par\medskip"
+            )
         before_marker = len(body_tex)
         if not heading_emitted and n != first_page_num and getattr(resolved_theme, "columns", 1) == 1:
-            body_tex.append(r"\Needspace{11\baselineskip}" if accuracy != "fast" else r"\Needspace{4\baselineskip}")
+            body_tex.append(r"\Needspace{11\baselineskip}" if advanced else r"\Needspace{4\baselineskip}")
         body_tex.append(rf"\sourcemarker{{{n}}}\nopagebreak")
         body_md.append(f"*Source page {n}*")
 
@@ -1149,12 +1329,23 @@ def build_sources(
             decision = (decisions or {}).get(n, {})
             action = decision.get("action")
             raw = decision.get("markdown", original)
-            if action == "edit":
+            page_items = [(iid, item) for iid, item in (item_decisions or {}).items() if item.get("page") == n]
+            applied_items = []
+            item_hold = False
+            if action == "edit" and any(i["action"] in ("edit","accept_suggestion","keep_source_clip")
+                                        for _,i in page_items):
+                raise ValueError(f"Page {n} has both a page edit and item replacements. Choose one editing method.")
+            if page_items and action != "original":
+                raw, applied_items, item_hold, item_warnings = _apply_item_decisions(raw, n, page_items)
+                for iw in item_warnings:
+                    if iw not in entry["warnings"]:
+                        entry["warnings"].append(iw)
+            if action == "edit" or any(r.get("applied") and r["action"] in ("edit", "accept_suggestion", "keep_source_clip") for r in applied_items):
                 atomic_write_text(folder / f"corrected-{n}.md", raw, newline="")
             if "native_text" in entry:
                 atomic_write_text(folder / f"native-{n}.txt", entry["native_text"], newline="")
             snapshot = None
-            if accuracy != "fast" or action == "original":
+            if advanced or action == "original" or item_hold:
                 snapshot = save_snapshot(
                     folder / "assets", n, doc=doc, page_images=None if doc is not None else page_images)
 
@@ -1194,7 +1385,7 @@ def build_sources(
                 for fw in fig_warnings:
                     if fw not in entry["warnings"]:
                         entry["warnings"].append(fw)
-            candidates = checks.image_candidates(placement_source, n, snapshot) if snapshot and accuracy != "fast" else []
+            candidates = checks.image_candidates(placement_source, n, snapshot) if snapshot and advanced else []
             has_edit = any(f.figure_id in (figure_overrides or {}) for f in resolved_figs)
             if (accuracy == "fast" and placement_source is not None and len(resolved_figs) == 2
                     and not has_edit and not entry.get("digital") and figure_mode in ("auto", "deterministic")):
@@ -1222,7 +1413,7 @@ def build_sources(
                 if len(parents) == 1:
                     snapshot = save_snapshot(folder/"assets", n, doc=doc)
                     expanded = checks.expand_embedded_crops(resolved_figs, parents, snapshot)
-            elif snapshot and accuracy != "fast":
+            elif snapshot and advanced:
                 expanded = checks.expand_embedded_crops(resolved_figs, candidates, snapshot)
                 if len(markers) == len(resolved_figs):
                     joined = checks.preserve_intervening_ink(resolved_figs, markers, cleaned_md, snapshot)
@@ -1249,13 +1440,13 @@ def build_sources(
             if width_for:
                 figure_widths = {f.figure_id: width_for(f.figure_id, f.bbox, uncertain=f.uncertain or f.asset_type == "full_page_fallback")
                                  for f in resolved_figs}
-            if accuracy != "fast":
+            if advanced:
                 for marker, figure in zip(markers, resolved_figs):
                     possible_heading = (figure.source == "deterministic" and figure.bbox
                                         and checks.shallow_crop(figure.bbox))
                     if not marker.is_mermaid and (figure.asset_type == "full_page_fallback" or possible_heading):
                         figure.link_only = True
-            elif (doc is not None and not resolved_theme.native_defaults and not template_path
+            elif (accuracy == "fast" and doc is not None and not resolved_theme.native_defaults and not template_path
                   and resolved_theme.figure_sizing == "proportional" and not has_edit):
                 # A reduced duplicate of the entire page is not a localized diagram.
                 for marker, figure in zip(markers, resolved_figs):
@@ -1269,70 +1460,95 @@ def build_sources(
             if figure_report is not None and assets:
                 figure_report[str(n)] = assets
             readings = entry.get("region_readings", [])
-            audit = checks.inspect(raw, assets, candidates, readings, entry.get("digital", False),
-                                   advanced=accuracy != "fast", units=units)
-            from . import source_evidence as evidence
             details = entry.get("detail_readings", [])
             native_fallback = False
-            if entry.get("native_bands"):
-                available = {f.figure_id for f in resolved_figs if f.source in ("native-band","manual")}
-                native_fallback = action != "edit" and any(b["id"] not in available for b in entry["native_bands"])
-                audit["issues"].append("Native layout needs review. Check formulas, symbols and reading order against the source.")
-                if native_fallback:
-                    audit["issues"].append("A native PDF clip could not be preserved. Showing the original page.")
-            if snapshot:
-                with Image.open(snapshot) as reference:
-                    native = []
-                    if placement_source is not None:
-                        native = evidence.native_lines(placement_source[n-1])
-                        audit["layers"] = evidence.cached_layers(
-                            placement_source[n-1], reference, candidates, folder/"evidence", n,
-                            config.NOTEBOOK_OUTPUT/".localvault_cache", source_hash, snapshot)
-                    audit["coverage"] = evidence.coverage_map(reference, raw, assets, details, readings, native)
-                    if accuracy != "fast":
-                        evidence.retain_unverified(reference, audit, folder/"evidence", n)
-            elif doc is not None:
-                from .page_rasters import produce
-                with (rasters.image(doc, n, "coverage") if rasters else produce(doc, n, "coverage")) as reference:
-                    audit["coverage"] = evidence.coverage_map(reference, raw, assets, details, readings)
-            if details:
-                audit["detail_comparison"] = checks.compare_readings(raw, details)
-                if audit["detail_comparison"]["region_only"]:
-                    audit["issues"].append("A focused crop contains a different expression. Compare the original.")
-            structure = checks.structure_audit(raw, readings)
-            audit["structure"] = structure
-            if structure["region_only"] or structure["order_or_count_disputed"]:
-                audit["issues"].append("Heading or item numbering differs in a regional reading. Check order and omissions.")
-            audit["prose"] = checks.compare_prose(raw, readings)
-            if audit["prose"]["region_only"]:
-                audit["issues"].append("Regional reading contains prose missing or changed in the draft.")
-            audit["verifier_notes"] = checks.verifier_notes(raw, entry)
-            audit["issues"][:0] = audit["verifier_notes"]
-            for item in joined:
-                audit["issues"].append(f"Check writing between diagrams near {item['figure_id']}. "
-                                       "Source ink retained, transcription unconfirmed.")
-            if ambiguous:
-                audit["ambiguous_pairs"] = ambiguous
-                for pair in ambiguous:
-                    audit["issues"].append("Uncertain diagram and caption pairing for "
-                                           + ", ".join(pair["figures"]) + ". Check both against the original.")
-            audit["issues"].extend(caption_checks)
-            audit["expanded_crops"] = expanded + joined
+            if skip_verification:
+                # These source holds require no raster analysis or model call.
+                numeric = not entry.get("digital") and checks.numeric_table(raw)
+                chart = not entry.get("digital") and checks.chart_table(raw)
+                if entry.get("native_bands"):
+                    available = {f.figure_id for f in resolved_figs if f.source in ("native-band", "manual")}
+                    native_fallback = action != "edit" and any(b["id"] not in available for b in entry["native_bands"])
+                audit = {
+                    "issues": [],
+                    "numeric_table": numeric,
+                    "chart_table": chart,
+                    "repeated_blocks": checks.repeated_span(raw),
+                    "source_guard": "table" if numeric or chart else None,
+                    "notation_risks": [],
+                    "math_review": [],
+                    "verification_skipped": True,
+                    "skipped_reason": "fast-unverified",
+                    "verified": False,
+                    "regional_status": "skipped",
+                    "expanded_crops": expanded + joined,
+                }
+            else:
+                audit = checks.inspect(raw, assets, candidates, readings, entry.get("digital", False),
+                                       advanced=advanced, units=units)
+                from . import source_evidence as evidence
+                if entry.get("native_bands"):
+                    available = {f.figure_id for f in resolved_figs if f.source in ("native-band","manual")}
+                    native_fallback = action != "edit" and any(b["id"] not in available for b in entry["native_bands"])
+                    audit["issues"].append("Native layout needs review. Check formulas, symbols and reading order against the source.")
+                    if native_fallback:
+                        audit["issues"].append("A native PDF clip could not be preserved. Showing the original page.")
+                if snapshot:
+                    with Image.open(snapshot) as reference:
+                        native = []
+                        if placement_source is not None:
+                            native = evidence.native_lines(placement_source[n-1])
+                            audit["layers"] = evidence.cached_layers(
+                                placement_source[n-1], reference, candidates, folder/"evidence", n,
+                                config.NOTEBOOK_OUTPUT/".localvault_cache", source_hash, snapshot)
+                        audit["coverage"] = evidence.coverage_map(reference, raw, assets, details, readings, native)
+                        if advanced:
+                            evidence.retain_unverified(reference, audit, folder/"evidence", n)
+                elif doc is not None:
+                    from .page_rasters import produce
+                    with (rasters.image(doc, n, "coverage") if rasters else produce(doc, n, "coverage")) as reference:
+                        audit["coverage"] = evidence.coverage_map(reference, raw, assets, details, readings)
+                if details:
+                    audit["detail_comparison"] = checks.compare_readings(raw, details)
+                    if audit["detail_comparison"]["region_only"]:
+                        audit["issues"].append("A focused crop contains a different expression. Compare the original.")
+                structure = checks.structure_audit(raw, readings)
+                audit["structure"] = structure
+                if structure["region_only"] or structure["order_or_count_disputed"]:
+                    audit["issues"].append("Heading or item numbering differs in a regional reading. Check order and omissions.")
+                audit["prose"] = checks.compare_prose(raw, readings)
+                if audit["prose"]["region_only"]:
+                    audit["issues"].append("Regional reading contains prose missing or changed in the draft.")
+                audit["verifier_notes"] = checks.verifier_notes(raw, entry)
+                audit["issues"][:0] = audit["verifier_notes"]
+                for item in joined:
+                    audit["issues"].append(f"Check writing between diagrams near {item['figure_id']}. "
+                                           "Source ink retained, transcription unconfirmed.")
+                if ambiguous:
+                    audit["ambiguous_pairs"] = ambiguous
+                    for pair in ambiguous:
+                        audit["issues"].append("Uncertain diagram and caption pairing for "
+                                               + ", ".join(pair["figures"]) + ". Check both against the original.")
+                audit["issues"].extend(caption_checks)
+                audit["expanded_crops"] = expanded + joined
+                expected = entry.get("region_plan", {}).get("boxes")
+                if expected is not None:
+                    complete = [r["bbox"] for r in readings] == expected
+                else:
+                    complete = len(readings) == 2
+                audit["regional_status"] = ("not requested" if "region_readings" not in entry
+                                            else "skipped" if expected == [] else "complete" if complete else "incomplete")
+                if audit["regional_status"] == "incomplete":
+                    audit["issues"].append("Regional check incomplete.")
             entry["inspection"] = audit
             if action in ("accept", "edit"):
                 audit["reviewed_equations"] = checks.compare_reference(original, raw)
-            expected = entry.get("region_plan", {}).get("boxes")
-            if expected is not None:
-                complete = [r["bbox"] for r in readings] == expected
-            else:
-                complete = len(readings) == 2
-            audit["regional_status"] = ("not requested" if "region_readings" not in entry
-                                        else "skipped" if expected == [] else "complete" if complete else "incomplete")
-            if audit["regional_status"] == "incomplete":
-                audit["issues"].append("Regional check incomplete.")
             if action:
                 audit["decision"] = decision
-            if action == "edit":
+            if applied_items:
+                audit["item_decisions"] = applied_items
+            if raw != original:
+                audit["effective_markdown"] = raw
                 from .localvault_ocria_benchmark import rows_from_markdown
                 audit["corrected_rows"] = rows_from_markdown(raw)
             # A whole-page provider sentinel is metadata, not text to typeset.
@@ -1340,19 +1556,22 @@ def build_sources(
             if no_content:
                 audit["issues"].append("OCR reported no content. Confirm the original is blank.")
             # Only explicit human review can release a suspect table or repeated passage.
-            from .localvault_ocria_benchmark import completion_problem
-            problem = None if entry.get("digital") else completion_problem(raw)
-            if problem and not no_content:
-                audit["issues"].append(problem + ". Compare the complete source page.")
-            if entry.get("retry_disagreements"):
-                audit["issues"].append("Equations differ across OCR attempts. Check the original before accepting.")
-            if not entry.get("digital") and re.search(r"(?im)^\s*\x60{3}mermaid\b", cleaned_md):
-                audit["issues"].append("OCR-generated Mermaid diagram. Compare with the original before accepting.")
-                audit["generated_diagram"] = True
+            problem = None
+            if not entry.get("digital"):
+                from .localvault_ocria_benchmark import completion_problem
+                problem = completion_problem(raw)
+                if problem and not no_content:
+                    audit["issues"].append(problem + ". Compare the complete source page.")
+                if entry.get("retry_disagreements"):
+                    audit["issues"].append("Equations differ across OCR attempts. Check the original before accepting.")
+                if re.search(r"(?im)^\s*\x60{3}mermaid\b", cleaned_md):
+                    audit["issues"].append("OCR-generated Mermaid diagram. Compare with the original before accepting.")
+                    audit["generated_diagram"] = True
             suspect = (problem or entry.get("retry_disagreements")
                        or accuracy == "fidelity-first" or audit["numeric_table"] or audit["chart_table"]
                        or audit["repeated_blocks"])
-            hold = (native_fallback or no_content or action == "original" or (entry.get("incomplete") and action != "edit")
+            hold = (native_fallback or no_content or action == "original" or item_hold
+                    or (entry.get("incomplete") and action != "edit")
                     or (action not in ("accept", "edit") and suspect))
             if hold and snapshot is None and (doc is not None or (page_images and n in page_images)):
                 snapshot = save_snapshot(
@@ -1367,7 +1586,10 @@ def build_sources(
                     body_md.append(f"![Original page {n}](assets/source-p{n}.png)")
                     continue
                 if n != first_page_num:
-                    body_tex.insert(marker_start, r"\Needspace{.91\textheight}")
+                    if resolved_theme.native_defaults and resolved_theme.columns > 1 and not template_path:
+                        body_tex.insert(marker_start, r"\clearpage")
+                    else:
+                        body_tex.insert(marker_start, r"\Needspace{.91\textheight}")
                 height = ".57" if "chapter" in page_outline else ".75"
                 body_tex.extend([
                     r"\textbf{Original shown.} Review the draft separately.\par\nobreak",
@@ -1726,7 +1948,7 @@ def review_flags(pages, figures, tex):
         issues = list(entry.get("inspection", {}).get("issues", []))
         issues.extend(w for w in entry.get("warnings", []) if w and w not in issues)
         inspection = entry.get("inspection", {})
-        raw = inspection.get("decision", {}).get("markdown", entry.get("raw_markdown", ""))
+        raw = inspection.get("effective_markdown", inspection.get("decision", {}).get("markdown", entry.get("raw_markdown", "")))
         rows = inspection.get("corrected_rows", entry.get("rows", []))
         if entry.get("incomplete"):
             issues.append("Incomplete transcription. Retry this page.")
@@ -1796,9 +2018,12 @@ def _stage_compile_and_publish(
     accuracy="fast",
     units=None,
     decisions=None,
+    item_decisions=None,
     prefetch=False,
 ) -> int:
     """Stage sources, compile LaTeX, render optional previews, and publish atomically."""
+    advanced = accuracy in checks.ADVANCED_MODES
+    skip_verification = accuracy == "fast-unverified"
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=destination.parent) as temp, ExitStack() as readers:
         folder = Path(temp) / "book"
@@ -1813,10 +2038,10 @@ def _stage_compile_and_publish(
             )
         for entry in pages.values():
             entry.pop("inspection", None)
-        if accuracy != "fast" and any("raw_markdown" not in p for p in pages.values()):
-            raise ValueError("Advanced review requires Markdown pages. Use fast for legacy structured caches.")
+        if advanced and any("raw_markdown" not in p for p in pages.values()):
+            raise ValueError("Advanced review requires Markdown pages. Use fast or fast-unverified for legacy structured caches.")
         placement_source = None
-        if source_check and (accuracy != "fast" or any("![" in p.get("raw_markdown", "") for p in pages.values())):
+        if not skip_verification and source_check and (advanced or any("![" in p.get("raw_markdown", "") for p in pages.values())):
             import pymupdf
             placement_source = readers.enter_context(pymupdf.open(snapshot_path))
         from .page_rasters import RasterCache
@@ -1840,6 +2065,7 @@ def _stage_compile_and_publish(
             page_images=page_images,
             accuracy=accuracy,
             decisions=decisions,
+            item_decisions=item_decisions,
             placement_source=placement_source,
             source_hash=source_check[1] if source_check else None,
             rasters=rasters,
@@ -1850,7 +2076,7 @@ def _stage_compile_and_publish(
         )
         if rasters:
             rasters.stop()
-        if accuracy != "fast":
+        if advanced:
             from .equation_review import previews
             config.check_cancelled()
             print(console.info("Generating equation previews."), flush=True)
@@ -1886,31 +2112,78 @@ def _stage_compile_and_publish(
             rasters.commit()
         if preview_pages:
             _render_preview_pages(folder / "notebook.pdf", folder / "preview", preview_pages, count)
-        flags = review_flags(pages, fig_report, (folder / "notebook.tex").read_text(encoding="utf-8"))
-        math_summary = Counter(row["status"] for entry in pages.values()
-                               for row in entry.get("inspection", {}).get("math_review", []))
-        atomic_write_json(
-            folder / "review.json",
-            {
-                **review_extra,
-                "derivative": "study-transcription",
-                "verified": False,
-                "ocr_accuracy": "not measured",
-                "accuracy_mode": accuracy,
-                "math_status_counts": dict(math_summary),
-                "original_pages": [n for n, p in pages.items()
-                                   if p.get("inspection", {}).get("presentation") == "original"],
-                "review_flags_by_source_page": flags,
-                "theme": resolved_theme.name,
-                "figure_mode": figure_mode,
-                "figures": fig_report,
-                "layout_aware": layout_aware,
-                "outline": outline,
-                "pages": pages,
-                "output_pages": count,
-                "warnings": warnings,
-            },
+        if skip_verification:
+            flags = {}
+            math_summary = Counter()
+            later_src = f' "{review_extra["source"]}"' if review_extra.get("source") else ""
+            later_verify_cmd = (
+                f'notebook_pdf.py --from-cache "{destination}"{later_src} '
+                f'--accuracy thorough --output "{destination.parent / (destination.name + "-verified")}"'
+            )
+        else:
+            flags = review_flags(pages, fig_report, (folder / "notebook.tex").read_text(encoding="utf-8"))
+            math_summary = Counter(row["status"] for entry in pages.values()
+                                   for row in entry.get("inspection", {}).get("math_review", []))
+            later_verify_cmd = None
+        rebuilt_pages = [
+            entry["legacy_rows_mismatch"]
+            for entry in pages.values()
+            if "legacy_rows_mismatch" in entry
+        ]
+        item_state_counts = Counter(
+            rec.get("decision_state", "unknown")
+            for entry in pages.values()
+            for rec in entry.get("inspection", {}).get("item_decisions", [])
         )
+        for entry in pages.values():
+            if "rows" in entry:
+                entry["rows_sha256"] = _rows_fingerprint(entry["rows"])
+                entry["rows_schema_version"] = 1
+        review_payload = {
+            **review_extra,
+            "derivative": "study-transcription",
+            "verified": False,
+            "verification_skipped": skip_verification,
+            "verification_status": "skipped-unverified" if skip_verification else "unverified-draft",
+            "review_flags_status": "skipped" if skip_verification else "computed",
+            "source_guard_pages": [n for n,p in pages.items() if p.get("inspection",{}).get("source_guard")],
+            "ocr_accuracy": "not measured",
+            "accuracy_mode": accuracy,
+            "math_status_counts": dict(math_summary),
+            "original_pages": [n for n, p in pages.items()
+                               if p.get("inspection", {}).get("presentation") == "original"],
+            "review_flags_by_source_page": flags,
+            "theme": resolved_theme.name,
+            "figure_mode": figure_mode,
+            "figures": fig_report,
+            "layout_aware": layout_aware,
+            "outline": outline,
+            "pages": pages,
+            "output_pages": count,
+            "warnings": warnings,
+        }
+        if later_verify_cmd:
+            review_payload["later_verify_command"] = later_verify_cmd
+        if rebuilt_pages:
+            review_payload["legacy_rows_recovery"] = {
+                "pages": [item["page"] for item in rebuilt_pages],
+                "count": len(rebuilt_pages),
+                "source_sha256": review_extra.get("source_sha256"),
+                "tamper_distinguishable": False,
+                "verified": False,
+                "records": rebuilt_pages,
+            }
+        if item_state_counts:
+            review_payload["review_decision_summary"] = {
+                "counts": dict(item_state_counts),
+                "verified": False,
+                "manual_source_confirmed": item_state_counts.get("manual_source_confirmed", 0),
+                "ignored_warning": item_state_counts.get("ignored_warning", 0),
+                "keep_source_clip": item_state_counts.get("keep_source_clip", 0),
+                "accepted_suggestion": item_state_counts.get("accepted_suggestion", 0),
+                "edited": item_state_counts.get("edited", 0),
+            }
+        atomic_write_json(folder / "review.json", review_payload)
         for ext in ("aux", "out", "toc"):
             (folder / f"notebook.{ext}").unlink(missing_ok=True)
         if destination.exists():
@@ -1968,6 +2241,7 @@ def build(
     retry_region=None,
     adaptive_regions=False,
     prefetch=False,
+    rebuild_rows_from_raw=False,
     plan=False,
 ):
     config.check_cancelled()
@@ -1982,19 +2256,21 @@ def build(
 
     from .engineering_math import load_units
     units = load_units(units_file)
-    if units and accuracy == "fast":
+    if units and accuracy in checks.FAST_MODES:
         raise ValueError("Choose thorough or fidelity-first for engineering units.")
     if accuracy not in checks.MODES:
         raise ValueError("Unknown notebook accuracy mode.")
     if adaptive_regions and (accuracy != "thorough" or engine != "ocria" or from_cache or from_trial or render_only):
         raise ValueError("Adaptive review requires live OCRia with --accuracy thorough.")
-    if (independent or retry_region) and (accuracy == "fast" or engine != "ocria" or from_cache or from_trial or render_only):
+    if (independent or retry_region) and (accuracy in checks.FAST_MODES or engine != "ocria" or from_cache or from_trial or render_only):
         raise ValueError("Independent and crop readings require live OCRia in thorough or fidelity-first mode.")
     if retry_region:
         retry_region = list(_get_figures_api().validate_norm_box(retry_region))
     if review_decisions and not (from_cache or from_trial or render_only):
         raise ValueError("Apply review decisions only to cached transcriptions with --from-cache.")
     cache_source = from_cache or from_trial
+    if rebuild_rows_from_raw and cache_source is None and not render_only:
+        raise ValueError("--rebuild-rows-from-raw requires --from-cache or --render-only.")
     if render_only and cache_source is None:
         if source is not None and Path(source).is_dir():
             cache_source = Path(source)
@@ -2016,10 +2292,12 @@ def build(
             source_pdf=source,
             page_spec=page_spec,
             engine=engine,
+            rebuild_rows_from_raw=rebuild_rows_from_raw,
         )
         config.check_cancelled()
         decisions = checks.load_decisions(review_decisions, cached.sha256 if cached.source_pdf else None, cached.pages)
-        if accuracy != "fast" and cached.source_pdf is None:
+        item_decisions = checks.load_item_decisions(review_decisions, cached.sha256 if cached.source_pdf else None, cached.pages)
+        if accuracy in checks.ADVANCED_MODES and cached.source_pdf is None:
             raise ValueError("Thorough and fidelity-first require the original PDF. Supply it with --from-cache.")
         if plan:
             print(
@@ -2045,6 +2323,7 @@ def build(
                 accuracy=accuracy,
                 units=units,
                 decisions=decisions,
+                item_decisions=item_decisions,
                 source_check=(cached.source_pdf, cached.sha256) if doc else None,
                 pages=cached.pages,
                 outline=cached.outline,
@@ -2131,8 +2410,10 @@ def build(
     config.check_cancelled()
     if plan:
         if effective_engine == "ocria":
-            if accuracy != "fast":
+            if accuracy in checks.ADVANCED_MODES:
                 print(console.info("Additional regional OCRia checks use one slot after full-page extraction."))
+            elif accuracy == "fast-unverified":
+                print(console.warn("Fast unverified mode: verification checks will be skipped. Output marked UNVERIFIED."))
             print(console.info(f"OCRia: {spec['slots']} slot(s), MTP {spec['mtp']}, "
                                f"{spec['context_size']} total context, {spec['max_tokens']} max output per page"))
         with pdfium.PdfDocument(source) as doc:
@@ -2171,7 +2452,7 @@ def build(
                 from . import localvault_ocria_benchmark as ocria
 
                 pages = ocria.extract_pages(snapshot, doc, numbers, cache, spec)
-                if accuracy != "fast":
+                if accuracy in checks.ADVANCED_MODES:
                     with ExitStack() as regional:
                         endpoint = ocria.regional_readings(doc, pages, cache, spec,
                                                           all_pages=accuracy == "fidelity-first",
@@ -2229,7 +2510,12 @@ def main():
     parser.add_argument("source", nargs="?", type=Path)
     parser.add_argument("--engine", choices=("auto", "ocria", "digital"), default="auto")
     parser.add_argument("--accuracy", choices=checks.MODES, default="fast",
-                        help="Thorough adds comparisons. Fidelity-first shows originals until reviewed.")
+                        help="fast-unverified skips verification checks (marks output UNVERIFIED); "
+                             "fast (default) runs baseline checks; thorough adds comparisons; "
+                             "fidelity-first shows originals until reviewed.")
+    parser.add_argument("--rebuild-rows-from-raw", action="store_true",
+                        help="Explicit opt-in: rebuild disagreeing cached derived rows from digest-verified "
+                             "raw Markdown into a NEW output folder without modifying the original bundle.")
     parser.add_argument("--adaptive-regions", action="store_true",
                         help="Thorough OCRia only. Review dense pages at safe seams instead of fixed halves.")
     parser.add_argument("--independent", action="store_true", help="Use an additional configured local vision model")
@@ -2341,6 +2627,7 @@ def main():
             independent=args.independent,
             retry_region=args.retry_region,
             adaptive_regions=args.adaptive_regions,
+            rebuild_rows_from_raw=args.rebuild_rows_from_raw,
             prefetch=True,
         )
     except KeyboardInterrupt:

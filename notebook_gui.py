@@ -30,7 +30,7 @@ def notebook_args(settings):
         raise ValueError("Choose an existing figure edits JSON file.")
     if settings.get("review-decisions") and (not offline or not Path(settings["review-decisions"]).is_file()):
         raise ValueError("Choose render-only and an existing decisions JSON file.")
-    if settings.get("units-file") and settings.get("accuracy") == "fast":
+    if settings.get("units-file") and settings.get("accuracy") in ("fast", "fast-unverified"):
         raise ValueError("Select thorough or fidelity-first for units checks.")
     if settings.get("units-file") and not Path(settings["units-file"]).is_file():
         raise ValueError("Choose an existing units JSON file.")
@@ -39,8 +39,10 @@ def notebook_args(settings):
                 "font-size", "margin", "columns", "paper", "heading-family", "main-font", "math-font"):
         if settings.get(key):
             args.extend(["--" + key, settings[key]])
+    if offline and settings.get("rebuild-rows-from-raw"):
+        args.append("--rebuild-rows-from-raw")
     if engine == "ocria":
-        if settings.get("accuracy") == "fast" and (settings.get("independent") or settings.get("retry-region")):
+        if settings.get("accuracy") in ("fast", "fast-unverified") and (settings.get("independent") or settings.get("retry-region")):
             raise ValueError("Select thorough or fidelity-first for additional readings.")
         if settings.get("independent"):
             args.append("--independent")
@@ -107,6 +109,12 @@ def summarize_export_status(report):
         if details:
             msg += "; " + ", ".join(details)
         return msg + ". Retry in a new folder. OCR accuracy is unmeasured."
+    if report.get("verification_skipped"):
+        return (
+            "UNVERIFIED FAST EXPORT — verification checks were skipped (distinct from ignored warnings). "
+            + (" · ".join(details) + ". " if details else "")
+            + "Compare with the source or run Thorough from this saved bundle without repeating OCR."
+        )
     if details:
         return "Review needed: " + ", ".join(details) + ". Open Compare. OCR accuracy is unmeasured."
     return "Export complete. Compare the transcription with the source. OCR accuracy is unmeasured."
@@ -132,6 +140,7 @@ def show_notebook(parent):
     source_label = tk.StringVar(window)
 
     independent = tk.BooleanVar(window)
+    rebuild_rows = tk.BooleanVar(window)
 
     def browse(key):
         if key == "output":
@@ -187,16 +196,17 @@ def show_notebook(parent):
     ttk.Button(panel, text="Sample", command=lambda: open_path(
         ROOT / "examples/notebook-themes" / (fields["theme"].get() + ".png"))).grid(row=6, column=2, sticky="ew")
 
-    field(panel, 7, "accuracy", "Accuracy", ("fast", "thorough", "fidelity-first"))
+    field(panel, 7, "accuracy", "Accuracy", ("fast", "fast-unverified", "thorough", "fidelity-first"))
     accuracy_hint = tk.StringVar(window)
     ttk.Label(panel, textvariable=accuracy_hint, wraplength=455).grid(row=8, columnspan=3, sticky="w", pady=3)
 
     def update_accuracy(_event=None):
         mode = fields["accuracy"].get()
         note = {"fast": "Check the draft for repeated passages and numeric tables.",
+                "fast-unverified": "UNVERIFIED: skip automated checks, coverage/layer maps, and extra OCR passes. Saves raw transcript for later Verify/Review.",
                 "thorough": "Compare possible missing figures and equations.",
                 "fidelity-first": "Show original pages until you approve or correct each draft."}[mode]
-        if mode != "fast" and fields["engine"].get() in ("auto", "ocria"):
+        if mode in ("thorough", "fidelity-first") and fields["engine"].get() in ("auto", "ocria"):
             note += " OCRia may run extra regional passes."
         accuracy_hint.set(note)
 
@@ -220,8 +230,11 @@ def show_notebook(parent):
     verify = ttk.Checkbutton(advanced, text="Second local model", variable=independent)
     verify.grid(row=8, column=2, columnspan=2, sticky="w")
     inputs.append(verify)
-    ttk.Label(advanced, text="Blank fields inherit the theme. Retry and second model require OCRia.").grid(
-        row=9, columnspan=4, sticky="w")
+    rebuild_chk = ttk.Checkbutton(advanced, text="Rebuild legacy derived rows from verified raw", variable=rebuild_rows)
+    rebuild_chk.grid(row=9, column=0, columnspan=4, sticky="w")
+    inputs.append(rebuild_chk)
+    ttk.Label(advanced, text="Blank fields inherit the theme. Retry/second model require OCRia. Rebuild requires render-only.").grid(
+        row=10, columnspan=4, sticky="w")
 
     def engine_changed(_event=None):
         update_accuracy()
@@ -232,9 +245,12 @@ def show_notebook(parent):
                   "ocria": "Use local OCRia. Check model setup with Plan only.",
                   "render-only": "Reuse a saved transcription without inference."}[engine])
         verify.configure(state="normal" if engine == "ocria" else "disabled")
+        rebuild_chk.configure(state="normal" if engine == "render-only" else "disabled")
         fields["retry-region"].configure(state="normal" if engine == "ocria" else "disabled")
         if engine != "ocria":
             independent.set(False)
+        if engine != "render-only":
+            rebuild_rows.set(False)
         for key in ("slots", "mtp"):
             fields[key].configure(state="readonly" if engine == "ocria" else "disabled")
 
@@ -336,6 +352,20 @@ def show_notebook(parent):
                 status.set(f"Cannot request cancellation: {exc}")
                 cancel_button.state(["!disabled"])
 
+    def prepare_verification(bundle):
+        fields["engine"].set("render-only")
+        fields["accuracy"].set("thorough")
+        engine_changed()
+        rebuild_rows.set(False)
+        for key in ("source","output","pages","review-decisions","figure-overrides","retry-region","units-file"):
+            widget = fields[key]
+            widget.configure(state="normal")
+            widget.delete(0,"end")
+        fields["source"].insert(0,str(bundle))
+        fields["output"].insert(0,str(fresh_folder(bundle)))
+        engine_changed()
+        status.set("Ready to check saved raw OCR. Re-select any decisions or crop overrides, then export. No inference.")
+
     def finish(plan):
         window.busy = False
         control.cleanup()
@@ -358,6 +388,8 @@ def show_notebook(parent):
             try:
                 report = json.loads((destination / "review.json").read_text(encoding="utf-8"))
                 status.set(summarize_export_status(report))
+                if report.get("verification_skipped"):
+                    ttk.Button(links,text="Verify cached",command=lambda b=destination:prepare_verification(b)).pack(side="left")
             except (OSError, ValueError, KeyError, AttributeError, TypeError):
                 status.set("Could not read review.json. Check the output folder.")
             for label, name in (("PDF", "notebook.pdf"), ("Review", "review.json"), ("TeX", "notebook.tex"),
@@ -378,6 +410,7 @@ def show_notebook(parent):
         try:
             settings = {k: w.get().strip() for k, w in fields.items()}
             settings["independent"] = independent.get()
+            settings["rebuild-rows-from-raw"] = rebuild_rows.get()
             args = notebook_args(settings)
             destination = Path(settings["output"]).absolute()
             control = tempfile.TemporaryDirectory(prefix='notebook-control-')

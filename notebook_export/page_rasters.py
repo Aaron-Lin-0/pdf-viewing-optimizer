@@ -168,8 +168,8 @@ class RasterCache:
             for n, entry in pages.items():
                 if "raw_markdown" not in entry:
                     continue
-                kinds = ["coverage" if accuracy == "fast" else "snapshot"]
-                if "![" in entry["raw_markdown"] and not (accuracy == "fast" and n in (page_images or {})):
+                kinds = [] if accuracy == "fast-unverified" else ["coverage" if accuracy == "fast" else "snapshot"]
+                if "![" in entry["raw_markdown"] and not (accuracy in ("fast", "fast-unverified") and n in (page_images or {})):
                     kinds.append("figure")
                 for kind in kinds:
                     config.check_cancelled()
