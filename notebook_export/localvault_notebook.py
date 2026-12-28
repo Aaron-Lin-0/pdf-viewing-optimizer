@@ -1490,6 +1490,7 @@ def review_flags(pages, figures, tex):
     seen = {}
     for number, entry in pages.items():
         issues = list(entry.get("inspection", {}).get("issues", []))
+        issues.extend(w for w in entry.get("warnings", []) if w and w not in issues)
         inspection = entry.get("inspection", {})
         raw = inspection.get("decision", {}).get("markdown", entry.get("raw_markdown", ""))
         rows = inspection.get("corrected_rows", entry.get("rows", []))

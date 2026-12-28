@@ -96,3 +96,19 @@ class IntegrityTests(unittest.TestCase):
         self.pdf.rename(self.root/"unavailable.pdf")
         with self.assertRaisesRegex(ValueError,"original PDF"):
             book.build(None,self.root/"without",from_cache=cache)
+
+    @unittest.skipUnless(shutil.which("xelatex") and shutil.which("pandoc"),"TeX required")
+    def test_ink_reaches_final_pdf_on_rotated_page(self):
+        with pymupdf.open(self.pdf) as doc:
+            doc[0].set_rotation(90)
+            self.pdf=self.root/"rotated.pdf"
+            doc.save(self.pdf)
+        original=digest(self.pdf)
+        cache=self.bundle(figures.format_figure_marker(1,(250,210,760,790),"Plot",figure_id="p1-f1"))
+        dest=self.root/"rotated"
+        book.build(None,dest,from_cache=cache,theme="none")
+        report=json.loads((dest/"review.json").read_text("utf8"))
+        self.assertEqual(report["figures"]["1"][0]["asset_type"],"png_crop")
+        self.assertTrue(self.red(dest/"notebook.pdf"))
+        self.assertIn("1",report["review_flags_by_source_page"])
+        self.assertEqual(digest(self.pdf),original)

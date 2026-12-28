@@ -703,8 +703,8 @@ def auto_ocr_reason(page, source_page, *, doc=None):
     import pymupdf
 
     try:
-        if any(True for _ in source_page.annots(types=[pymupdf.PDF_ANNOT_INK, pymupdf.PDF_ANNOT_STAMP])):
-            return "ink or stamp annotations alongside text"
+        if any(True for _ in source_page.annots(types=[pymupdf.PDF_ANNOT_INK, pymupdf.PDF_ANNOT_STAMP, pymupdf.PDF_ANNOT_FREE_TEXT])):
+            return "ink, stamp or free-text annotations alongside text"
         visible = 0
         for span in source_page.get_texttrace():
             chars = span.get("chars", ())
@@ -1161,6 +1161,10 @@ def export_pdf_clip(
     """Export a vector-preserving single-page cropped PDF asset via PDFium `set_cropbox`."""
     page = src_doc[page_num - 1]
     try:
+        # TeX imports page contents, not the annotation appearances seen
+        # by a PDF viewer. Let the caller use its annotation-inclusive RGB.
+        if pdfium_c.FPDFPage_GetAnnotCount(page) != 0:
+            return False
         crop = page_cropbox(page)
         rot = page.get_rotation()
         l, b, r, t = norm_to_pdf_rect(bbox, crop, rot, padding_norm=padding_norm)
@@ -1189,21 +1193,20 @@ def export_pdf_clip(
         chk_page = check_doc[0]
         try:
             w_pt, h_pt = chk_page.get_size()
-            if w_pt <= 2 or h_pt <= 2:
-                dest_path.unlink(missing_ok=True)
-                return False
-            scale = min(2.0, 480.0 / max(w_pt, h_pt))
-            bmp = chk_page.render(scale=scale, draw_annots=True)
-            try:
-                pil = bmp.to_pil().convert("L")
-            finally:
-                bmp.close()
-            if float((np.asarray(pil) < 220).mean()) < 0.001:
-                dest_path.unlink(missing_ok=True)
-                return False
+            valid = w_pt > 2 and h_pt > 2
+            if valid:
+                scale = min(2.0, 480.0 / max(w_pt, h_pt))
+                bmp = chk_page.render(scale=scale, draw_annots=False)
+                try:
+                    pil = bmp.to_pil().convert("L")
+                    valid = float((np.asarray(pil) < 220).mean()) >= 0.001
+                finally:
+                    bmp.close()
         finally:
             chk_page.close()
-    return True
+    if not valid:
+        dest_path.unlink(missing_ok=True)
+    return valid
 
 
 def _is_boxed_equation(
@@ -1969,6 +1972,8 @@ def resolve_page_figures(
                     warnings.extend(fig_warnings)
                     continue
 
+                fig_warnings.append(f"{fig_id}: vector clip unavailable. Check the annotation-inclusive source rendering.")
+                warnings.extend(fig_warnings)
             if refined_box is not None and img is not None and not uncertain:
                 px_box = norm_to_pixel_box(refined_box, img.width, img.height)
                 with img.crop(px_box) as crop_img:
