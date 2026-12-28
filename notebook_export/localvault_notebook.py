@@ -426,6 +426,7 @@ def load_cached_source(
         if ocria_dirs:
             pages = {}
             profiled = path.name.startswith("profile-")
+            profiles = set()
             wanted = (select_page_numbers([n for n, _ in ocria_dirs], page_spec)
                       if profiled and page_spec else {n for n, _ in ocria_dirs})
             for n, pdir in ocria_dirs:
@@ -440,6 +441,13 @@ def load_cached_source(
                             or compute_content_hash(raw_path) != entry["raw_sha256"]):
                         raise ValueError(f"OCRia checkpoint page {n} is incomplete or changed; "
                                          "resume inference or select completed pages explicitly.")
+                    profile = entry.get("spec_hash")
+                    if profile:
+                        profiles.add(profile)
+                    if len(profiles) > 1 or (re.fullmatch(r"profile-[0-9a-f]{16}", path.name)
+                            and (not isinstance(profile,str) or not re.fullmatch(r"[0-9a-f]{64}",profile)
+                                 or path.name != "profile-"+profile[:16])):
+                        raise ValueError(f"OCRia checkpoint page {n} has a mismatched profile.")
                     ocria.attach_retry_evidence(pdir, entry)
                 if not raw_path.is_file() and not entry.get("sequential_fallback"):
                     raw_path = pdir / "raw.md"
@@ -553,6 +561,20 @@ def load_cached_source(
         cached.pages = {n: cached.pages[n] for n in selected}
 
     numbers = sorted(cached.pages)
+    for n, entry in cached.pages.items():
+        raw = entry.get("raw_markdown")
+        if raw is None:
+            continue
+        if "raw_sha256" not in entry:
+            entry["raw_provenance"] = "unavailable"
+            continue
+        # Older Windows bundles stored normalized text and a CRLF file hash.
+        lf = raw.replace("\r\n", "\n")
+        variants = (raw, lf, lf.replace("\n", "\r\n"))
+        matched = next((v for v in variants if checks.fingerprint(v) == entry["raw_sha256"]), None)
+        if matched is None:
+            raise ValueError(f"Cached raw Markdown digest mismatch on page {n}.")
+        entry["raw_markdown"] = matched
     if cached.outline:
         cached.outline = _carry_outline_subset(cached.outline, numbers, cached.title)
     elif cached.source_pdf is not None and cached.source_pdf.is_file():

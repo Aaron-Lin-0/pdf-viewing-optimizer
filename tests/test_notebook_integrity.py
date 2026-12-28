@@ -151,3 +151,21 @@ class IntegrityTests(unittest.TestCase):
             marker,=figures.extract_figure_markers(text,1)
             self.assertTrue(marker.has_explicit_box)
             self.assertIsNone(marker.bbox)
+
+    def test_replay_provenance(self):
+        from notebook_export.accuracy import fingerprint
+        cache=self.bundle("x=5\nline",raw_sha256=fingerprint("x=-5\r\nline"))
+        with self.assertRaisesRegex(ValueError,"digest mismatch"):
+            book.load_cached_source(cache)
+        path=cache/"review.json"
+        report=json.loads(path.read_text())
+        report["pages"]["1"]["raw_markdown"]="x=-5\nline"
+        path.write_text(json.dumps(report))
+        self.assertEqual(book.load_cached_source(cache).pages[1]["raw_markdown"],"x=-5\r\nline")
+        folder=self.root/("profile-"+"0"*16)/"1"
+        folder.mkdir(parents=True)
+        (folder/"raw.md").write_bytes(b"value")
+        (folder/"page.json").write_text(json.dumps(dict(page=1,rows=[{}],spec_hash="f"*64,
+                                                        raw_sha256=fingerprint("value"))))
+        with self.assertRaisesRegex(ValueError,"mismatched profile"):
+            book.load_cached_source(folder.parent,engine="ocria")
