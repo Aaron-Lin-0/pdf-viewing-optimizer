@@ -87,6 +87,15 @@ def latex(kind, value):
             return None
     if depth or stack:
         return None
+    # Reject bare or empty superscript/subscript tokens (respecting backslash parity)
+    for m in re.finditer(r"[_^]\s*(?:$|[}_^]|\{\s*\})", value):
+        bs = 0
+        j = m.start() - 1
+        while j >= 0 and value[j] == "\\":
+            bs += 1
+            j -= 1
+        if bs % 2 == 0:
+            return None
     return r"\(\displaystyle " + value + r"\)"
 
 

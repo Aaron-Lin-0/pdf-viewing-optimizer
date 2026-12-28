@@ -430,9 +430,11 @@ def _balance_envs_in_math(math_text: str, *, display: bool) -> str:
 
 def _balance_left_right(math_text: str) -> str:
     """Balance \\left / \\right delimiters inside a math span."""
+    # Match `\\` (row break) FIRST so `\\left(` is tokenized as row break + `left(`
+    # rather than triggering an escaped-token skip that orphans `\right)`.
     tokens = re.compile(
-        r"(\\left(?![A-Za-z])\s*(?:\\[A-Za-z]+|\\.|.)|\\right(?![A-Za-z])\s*(?:\\[A-Za-z]+|\\.|.)|"
-        r"\\begin\{[A-Za-z*]+\}|\\end\{[A-Za-z*]+\}|\\\\|&|[{}])"
+        r"(\\\\|\\left(?![A-Za-z])\s*(?:\\[A-Za-z]+|\\.|.)|\\right(?![A-Za-z])\s*(?:\\[A-Za-z]+|\\.|.)|"
+        r"\\begin\{[A-Za-z*]+\}|\\end\{[A-Za-z*]+\}|&|[{}])"
     )
     out: list[str] = []
     left_stack: list[int] = []
@@ -440,7 +442,7 @@ def _balance_left_right(math_text: str) -> str:
     pos = 0
     for m in tokens.finditer(math_text):
         tok = m.group(0)
-        if _is_escaped(math_text, m.start()):
+        if tok != r"\\" and _is_escaped(math_text, m.start()):
             continue
         out.append(math_text[pos:m.start()])
         if tok == "{":

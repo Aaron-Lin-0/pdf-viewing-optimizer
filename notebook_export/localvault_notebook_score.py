@@ -10,15 +10,41 @@ import re
 from .localvault_notebook_vision import latex
 
 
-VERSION = 4
+VERSION = 5
 TOKEN = re.compile(r"\\[a-zA-Z]+|\\.|[0-9]+(?:\.[0-9]+)?|[^\s]")
-SPACE = {r"\,", r"\;", r"\!", r"\:", "\\ ", r"\quad", r"\qquad"}
+SPACE = {r"\,", r"\;", r"\!", r"\:", "\\ ", r"\quad", r"\qquad", r"\displaystyle"}
 GROUPS = {"(": ")", "[": "]", "{": "}"}
+UNARY_ACCENTS = {
+    r"\dot", r"\ddot", r"\dddot",
+    r"\vec", r"\overrightarrow", r"\hat", r"\widehat",
+    r"\bar", r"\overline", r"\tilde", r"\widetilde",
+    r"\underline", r"\mathbf", r"\boldsymbol",
+}
+SIGN_TOKENS = {"+", "-", r"\pm", r"\mp"}
+DOT_TOKENS = {r"\dot", r"\ddot", r"\dddot", "'", r"\prime"}
+FRAME_CMDS = {r"\boxed", r"\fbox"}
+LEFT_RIGHT_DELIMS = {
+    "(", ")", "[", "]", "|", r"\|", r"\{", r"\}", r"\langle", r"\rangle", ".",
+}
 FIELDS = ("expected", "variants", "wrong", "wrong_end", "wrong_prefix", "watch")
 
 
+def tokenize_strict(value):
+    """Literal token sequence preserving spacing, braces, delimiters and Unicode minus."""
+    return tuple(TOKEN.findall(value))
+
+
 def normalize(value):
-    """Compare complete token sequences. Never collapse control words into adjacent symbols."""
+    """Compare complete token sequences. Never collapse control words into adjacent symbols.
+
+    Unifies only benign presentation differences:
+      - Unicode minus U+2212 -> '-'
+      - Drops pure spacing commands and \\displaystyle
+      - Drops \\left/\\right before standard delimiters including | and \\|
+      - Unifies \\dfrac/\\tfrac -> \\frac
+      - Drops braces around a single token after _, ^, or unary accent commands
+    Does NOT drop signs, dots, accents, \\boxed, coordinate frame marks, or multi-token grouping.
+    """
     tokens = TOKEN.findall(value.replace("−", "-"))
     result = []
     for i, token in enumerate(tokens):
@@ -27,19 +53,19 @@ def normalize(value):
         if (
             token in (r"\left", r"\right")
             and i + 1 < len(tokens)
-            and tokens[i + 1] in "()[]"
+            and tokens[i + 1] in LEFT_RIGHT_DELIMS
         ):
             continue
         if token in (r"\dfrac", r"\tfrac"):
             token = r"\frac"
         result.append(token)
-    # Only singleton script groups, never fraction operands or multi-token exponents.
+    # Only singleton script or unary accent groups, never fraction operands or multi-token exponents.
     out = []
     i = 0
     while i < len(result):
         out.append(result[i])
         if (
-            result[i] in ("_", "^")
+            (result[i] in ("_", "^") or result[i] in UNARY_ACCENTS)
             and i + 3 < len(result)
             and result[i + 1] == "{"
             and result[i + 3] == "}"
@@ -49,6 +75,60 @@ def normalize(value):
             i += 3
         i += 1
     return tuple(out)
+
+
+def _strip_cmd_keep_arg(tokens, cmds):
+    out = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok in cmds:
+            if i + 1 < len(tokens) and tokens[i + 1] == "{":
+                depth = 0
+                j = i + 1
+                while j < len(tokens):
+                    if tokens[j] == "{":
+                        depth += 1
+                    elif tokens[j] == "}":
+                        depth -= 1
+                        if depth == 0:
+                            out.extend(_strip_cmd_keep_arg(tokens[i + 2 : j], cmds))
+                            i = j + 1
+                            break
+                    j += 1
+                else:
+                    i += 1
+                continue
+            i += 1
+            continue
+        out.append(tok)
+        i += 1
+    return tuple(out)
+
+
+def _classify_unlisted_mismatch(eq, references):
+    """Detect high-confidence critical mutations (sign flip/drop, dot/accent/frame/grouping)."""
+    eq_nosign = tuple(t for t in eq if t not in SIGN_TOKENS)
+    eq_nodot = tuple(t for t in eq if t not in DOT_TOKENS)
+    eq_unframed = _strip_cmd_keep_arg(eq, FRAME_CMDS)
+    eq_noaccent = tuple(t for t in eq if t not in UNARY_ACCENTS)
+    eq_flat = tuple(t for t in eq if t not in (r"\frac", "{", "}"))
+    for ref in references:
+        if eq == ref:
+            continue
+        if eq_nosign == tuple(t for t in ref if t not in SIGN_TOKENS):
+            return "sign_mismatch"
+        if eq_nodot == tuple(t for t in ref if t not in DOT_TOKENS):
+            return "dot_derivative_mismatch"
+        if eq_unframed == _strip_cmd_keep_arg(ref, FRAME_CMDS):
+            return "boxed_frame_mismatch"
+        if eq_noaccent == tuple(t for t in ref if t not in UNARY_ACCENTS):
+            return "vector_or_accent_mismatch"
+        if (r"\frac" in eq or r"\frac" in ref) and eq_flat == tuple(
+            t for t in ref if t not in (r"\frac", "{", "}")
+        ):
+            return "denominator_grouping_error"
+    return None
 
 
 def lhs(tokens):
@@ -193,12 +273,14 @@ def score(rows, checks):
             for key in (*FIELDS, "prefixes", "suffixes")
         }
         expected, variants, errors, review = [], [], [], []
+        wrong_reasons = {}
         # Track unrecognized alternatives sharing an equation's left side.
         watch = patterns["watch"] or [
             left
             for p in patterns["expected"] + patterns["variants"]
             if (left := lhs(p))
         ]
+        good_refs = patterns["expected"] + patterns["variants"]
         for i, eq in candidates:
             for prefix in patterns["prefixes"]:
                 if eq[: len(prefix)] == prefix:
@@ -218,6 +300,10 @@ def score(rows, checks):
                 or any(eq[: len(p)] == p for p in patterns["wrong_prefix"])
             ):
                 errors.append(i)
+                wrong_reasons.setdefault(str(i), []).append("explicit_wrong")
+            elif (mutation := _classify_unlisted_mismatch(eq, good_refs)):
+                errors.append(i)
+                wrong_reasons.setdefault(str(i), []).append(mutation)
             elif any(eq[: len(p)] == p for p in watch):
                 review.append(i)
         # A malformed duplicate must never let a clean occurrence mask the problem.
@@ -262,6 +348,7 @@ def score(rows, checks):
                 "variant_ids": variants,
                 "embedded_ids": embedded,
                 "wrong_ids": errors,
+                "wrong_reasons": wrong_reasons,
                 "review_ids": review,
                 "required": count,
                 "found": found,
@@ -270,6 +357,7 @@ def score(rows, checks):
         )
     totals = Counter(e["status"] for e in evidence)
     return {
+        "scorer_version": VERSION,
         "hits": len(checks) - len(misses),
         "checks": len(checks),
         "missed": misses,

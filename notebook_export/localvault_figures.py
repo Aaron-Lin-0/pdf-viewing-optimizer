@@ -70,6 +70,8 @@ class FigureMarker:
     has_explicit_box: bool = False
     raw_text: str = ""
     is_mermaid: bool = False
+    confidence_status: str = "valid"  # "valid" | "defaulted" | "unknown"
+    warnings: tuple[str, ...] = ()
 
 
 @dataclass
@@ -268,6 +270,8 @@ def format_figure_marker(
     if figure_id:
         payload["id"] = figure_id
     if confidence is not None:
+        if type(confidence) not in (int, float) or not isfinite(confidence) or not (0.0 <= float(confidence) <= 1.0):
+            raise ValueError(f"Invalid optional figure confidence: {confidence!r}")
         payload["confidence"] = round(float(confidence), 3)
     if uncertain:
         payload["uncertain"] = True
@@ -295,21 +299,47 @@ def extract_figure_markers(markdown: str, default_page: int) -> list[FigureMarke
     for m in _FIGURE_COMMENT_RE.finditer(markdown):
         raw_json = m.group(1)
         span_start, span_end = m.start(), m.end()
+        marker_warnings: list[str] = []
+        uncertain = False
+        json_ok = True
         try:
             data = json.loads(raw_json)
-        except ValueError:
+            if not isinstance(data, dict):
+                raise ValueError("expected JSON object")
+        except ValueError as exc:
             data = {}
+            json_ok = False
+            uncertain = True
+            marker_warnings.append(f"Malformed lv-figure metadata JSON ({exc}); treating marker as uncertain.")
         bbox = None
         has_box = False
-        if isinstance(data, dict) and "bbox" in data:
+        if json_ok and "bbox" in data:
             try:
                 bbox = validate_norm_box(data["bbox"])
                 has_box = True
             except ValueError:
                 bbox = None
-        confidence = data.get("confidence", .9 if has_box else 0.) if isinstance(data, dict) else 0.
-        if type(confidence) not in (float, int) or not 0 <= confidence <= 1:
-            confidence, has_box, bbox = 0., True, None
+                uncertain = True
+                marker_warnings.append("Invalid explicit bounding box; treating marker as uncertain.")
+        if json_ok and "confidence" in data:
+            raw_conf = data["confidence"]
+            if type(raw_conf) in (float, int) and isfinite(raw_conf) and 0 <= raw_conf <= 1:
+                confidence = float(raw_conf)
+                confidence_status = "valid"
+            else:
+                confidence, has_box, bbox = 0.0, True, None
+                confidence_status = "unknown"
+                uncertain = True
+                marker_warnings.append(
+                    f"Malformed optional figure confidence ({raw_conf!r}); treating as unknown and uncertain."
+                )
+        elif json_ok:
+            confidence = 0.9 if has_box else 0.0
+            confidence_status = "defaulted"
+        else:
+            confidence = 0.0
+            confidence_status = "unknown"
+            uncertain = True
         page_num = data.get("page", default_page) if isinstance(data, dict) else default_page
         if type(page_num) is not int or page_num < 1:
             page_num = default_page
@@ -336,9 +366,11 @@ def extract_figure_markers(markdown: str, default_page: int) -> list[FigureMarke
                 source_span=(span_start, span_end),
                 marker_id=str(data.get("id") or "") if isinstance(data, dict) else "",
                 confidence=float(confidence),
-                uncertain=bool(data.get("uncertain", False)) if isinstance(data, dict) else False,
+                uncertain=uncertain or (bool(data.get("uncertain", False)) if isinstance(data, dict) else False),
                 has_explicit_box=has_box or (isinstance(data, dict) and "bbox" in data),
                 raw_text=markdown[span_start:span_end],
+                confidence_status=confidence_status,
+                warnings=tuple(marker_warnings),
             )
         )
 
@@ -1898,13 +1930,20 @@ def resolve_page_figures(
             conf = m.confidence
             uncertain = m.uncertain
             source_kind = "marker" if m.has_explicit_box else "deterministic"
+            fig_warnings: list[str] = []
+            for mw in m.warnings:
+                msg = f"Page {page_num} figure {idx}: {mw}"
+                fig_warnings.append(msg)
+                if msg not in warnings:
+                    warnings.append(msg)
 
             if not m.has_explicit_box and (idx - 1) in paired_boxes:
                 raw_box, conf, pair_unc, source_kind = paired_boxes[idx - 1]
                 uncertain = uncertain or pair_unc
             elif m.has_explicit_box and m.bbox is None:
                 uncertain = True
-                warnings.append(f"Page {page_num} figure {idx}: invalid explicit bounding box.")
+                if not m.warnings:
+                    warnings.append(f"Page {page_num} figure {idx}: invalid explicit bounding box.")
 
             edit = (overrides or {}).get(fig_id, {})
             if "caption" in edit:
@@ -1928,7 +1967,6 @@ def resolve_page_figures(
 
             refined_box: Optional[NormBox] = None
             pad_used = (0.0, 0.0)
-            fig_warnings: list[str] = []
             if raw_box is not None and img is not None:
                 pad_base = 0.0 if manual else 6.0 if source_kind == "digital" else 12.0
                 pad_max = 0.0 if manual else 12.0 if source_kind == "digital" else 28.0

@@ -344,10 +344,34 @@ def notation(texts):
                         alerts.setdefault(max(a,b), []).append(f"Check symbol continuity: {name} and {other}.")
     for i, (a, b) in enumerate(zip(texts, texts[1:]), 2):
         for x, y in ((a, b), (b, a)):
-            for _mark, sym in re.findall(r"\\(vec|hat|mathbf|overrightarrow)\s*\{?([A-Za-z])", x):
+            for mark, sym in re.findall(r"\\(vec|hat|mathbf|overrightarrow|dot|ddot|dddot|bar|overline|tilde|widetilde)\s*\{?([A-Za-z])", x):
                 if re.search(r"(?<![\\A-Za-z])"+sym+r"(?![a-zA-Z])", y) and not re.search(
-                        r"\\(?:vec|hat|mathbf|overrightarrow)\s*\{?"+sym, y):
-                    alerts.setdefault(i, []).append(f"Check {sym}: vector or unit-vector notation changes.")
+                        r"\\(?:vec|hat|mathbf|overrightarrow|dot|ddot|dddot|bar|overline|tilde|widetilde)\s*\{?"+sym, y):
+                    if mark in ("dot", "ddot", "dddot"):
+                        msg = f"Check {sym}: dot-derivative notation changes."
+                    elif mark in ("bar", "overline", "tilde", "widetilde"):
+                        msg = f"Check {sym}: accent/bar/tilde notation changes."
+                    else:
+                        msg = f"Check {sym}: vector or unit-vector notation changes."
+                    alerts.setdefault(i, []).append(msg)
+        # Coordinate-frame superscript continuity on vectors/accented symbols (skip numeric powers)
+        frame_pat = re.compile(
+            r"\\(?:vec|hat|mathbf|overrightarrow|boldsymbol)\s*\{?([A-Za-z])\}?"
+            r"(?:_(?:[A-Za-z0-9]|\{[A-Za-z0-9]+\}))?\s*\^\s*(?:\{([A-Z](?:/[A-Z0-9]+)?|\([A-Z]\)|\\mathcal\{[A-Z]\})\}|([A-Z]))(?![a-zA-Z0-9])"
+        )
+        frames_a = {sym: (f1 or f2) for sym, f1, f2 in frame_pat.findall(a)}
+        frames_b = {sym: (f1 or f2) for sym, f1, f2 in frame_pat.findall(b)}
+        for sym in frames_a.keys() & frames_b.keys():
+            if frames_a[sym] != frames_b[sym]:
+                alerts.setdefault(i, []).append(
+                    f"Check {sym}: coordinate frame superscript changes ({frames_a[sym]} vs {frames_b[sym]})."
+                )
+        for sym in frames_a.keys() ^ frames_b.keys():
+            other = b if sym in frames_a else a
+            if re.search(r"\\(?:vec|hat|mathbf|overrightarrow|boldsymbol)\s*\{?" + sym + r"\b", other):
+                alerts.setdefault(i, []).append(
+                    f"Check {sym}: coordinate frame superscript added or dropped."
+                )
     return alerts
 
 

@@ -10,6 +10,7 @@ import threading
 import tempfile
 from pathlib import Path
 import time
+from typing import Optional
 
 import requests
 from PIL import Image
@@ -41,6 +42,66 @@ FILES = {
 }
 
 
+def _legacy_rows_from_markdown(markdown):
+    """Pre-repair row extraction (emitted math inside image alt text).
+
+    Used strictly for read-only recognition of older legitimate review bundles
+    so legacy artifacts can be migrated explicitly without accepting tampered rows.
+    """
+    rows = []
+    fenced = re.fullmatch(r"\s*\x60{3}markdown\s*\n(.*?)\n\x60{3}\s*", markdown, re.S | re.I)
+    if fenced:
+        markdown = fenced[1]
+    markdown = _LV_FIGURE_COMMENT_RE.sub("", markdown)
+    markdown = re.sub(r"\(\$([A-Za-z](?:_[A-Za-z0-9])?)\$\)", r"(\1)", markdown)
+    markdown = re.sub(r"</?(?:u|mark|strong|em|b|i)\b[^>]*>|<hr\s*/?>", "", markdown, flags=re.I)
+
+    def labels(text):
+        for line in text.splitlines():
+            line = re.sub(r"^\s*(?:#{1,6}|[-*+])\s+", "", line)
+            line = line.replace("**", "").strip()
+            if line and not line.startswith(chr(96) * 3):
+                rows.append({"kind": "text", "value": line})
+
+    pos = 0
+    for match in MATH.finditer(markdown):
+        labels(markdown[pos:match.start()])
+        rows.append({"kind": "math", "value": math_value(match).strip()})
+        pos = match.end()
+    labels(markdown[pos:])
+    return rows
+
+
+def figure_metadata_warnings(markdown, page=None):
+    """Return non-blocking warnings for malformed optional `lv-figure` metadata.
+
+    Never raises or blocks valid page text; keeps source evidence intact.
+    """
+    from math import isfinite
+
+    warnings = []
+    prefix = f"Page {page}: " if page is not None else ""
+    for match in _LV_FIGURE_COMMENT_RE.finditer(markdown or ""):
+        body = match.group(0)
+        colon = body.find(":")
+        end = body.rfind("-->")
+        raw_json = body[colon + 1:end].strip() if colon != -1 and end != -1 else ""
+        try:
+            data = json.loads(raw_json)
+            if not isinstance(data, dict):
+                raise ValueError("expected JSON object")
+        except ValueError as exc:
+            warnings.append(f"{prefix}malformed optional figure metadata JSON ({exc}); treating figure as uncertain.")
+            continue
+        if "confidence" in data:
+            raw_conf = data["confidence"]
+            if type(raw_conf) not in (int, float) or not isfinite(raw_conf) or not (0.0 <= raw_conf <= 1.0):
+                warnings.append(
+                    f"{prefix}malformed optional figure confidence ({raw_conf!r}); treating as unknown and uncertain."
+                )
+    return warnings
+
+
 def rows_from_markdown(markdown):
     rows = []
     fenced = re.fullmatch(r"\s*\x60{3}markdown\s*\n(.*?)\n\x60{3}\s*", markdown, re.S | re.I)
@@ -59,8 +120,16 @@ def rows_from_markdown(markdown):
             if line and not line.startswith(chr(96)*3):
                 rows.append({"kind": "text", "value": line})
 
+    _image_re = re.compile(r"!\[(?:\\.|[^\]\n])*\](?:\([^)\n]*\))?")
+    image_spans = [(m.start(), m.end()) for m in _image_re.finditer(markdown)]
+
+    def _in_image(pos_start, pos_end):
+        return any(a <= pos_start and pos_end <= b for a, b in image_spans)
+
     pos = 0
     for match in MATH.finditer(markdown):
+        if _in_image(match.start(), match.end()):
+            continue
         labels(markdown[pos:match.start()])
         rows.append({"kind": "math", "value": math_value(match).strip()})
         pos = match.end()
@@ -172,6 +241,17 @@ def completion_problem(raw, *, region=False):
         return "No transcription returned"
     if len(re.findall(r"<table\b", body, re.I)) > len(re.findall(r"</table\s*>", body, re.I)):
         return "Unclosed OCR table"
+    # Detect unclosed display/inline math delimiters (skip single '$' to avoid currency false flags).
+    stripped_comments = re.sub(r"<!--.*?-->", " ", body, flags=re.S)
+    no_code = re.sub(r"```.*?```", " ", stripped_comments, flags=re.S)
+    if len(re.findall(r"(?<!\\)\$\$", no_code)) % 2 == 1:
+        return "Unclosed display math delimiter"
+    if no_code.count(r"\[") != no_code.count(r"\]") or no_code.count(r"\(") != no_code.count(r"\)"):
+        return "Unclosed math delimiter"
+    begins = re.findall(r"(?<!\\)\\begin\{([A-Za-z*]+)\}", no_code)
+    ends = re.findall(r"(?<!\\)\\end\{([A-Za-z*]+)\}", no_code)
+    if len(begins) > len(ends):
+        return "Unclosed LaTeX environment"
     if re.search(r"(?:\\q{1,2}uad\s*){16}(?:\\\w*)?$", body):
         return "Runaway TeX spacing at the end of the response"
     if loop_prefix(body) is not None:
@@ -281,6 +361,15 @@ def page_result(session, url, image, prompt, folder, n, *, max_tokens=24576, def
             return {"rows":rows_from_markdown(raw), "page":n, "warnings":warnings, "pixels":image.size,
                     "request_seconds":round(time.monotonic()-start, 2), "retried":True,
                     "incomplete":True, "raw_markdown":raw}
+    if (selected / "raw.md").is_file():
+        try:
+            raw_text = (selected / "raw.md").read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            raw_text = ""
+        if raw_text:
+            for fw in figure_metadata_warnings(raw_text, n):
+                if fw not in warnings:
+                    warnings.append(fw)
     return {"rows":rows, "page":n, "usage":usage, "pixels":image.size, "warnings":warnings,
             "retried":selected != folder, "request_seconds":round(time.monotonic()-start, 2),
             "raw_sha256":compute_content_hash(selected/"raw.md")}
@@ -403,12 +492,73 @@ def attach_retry_evidence(folder, entry):
             print(console.warn(warning), flush=True)
 
 
-def cached_page(folder, signature, number):
-    entry = safe_load_json_cache(folder / "page.json", "ocria_chapter")
-    if not entry or entry.get("spec_hash") != signature or entry.get("page") != number:
+def _quarantine_corrupt_checkpoint(folder: Path, reason: str) -> Optional[Path]:
+    """Non-destructively move a corrupt `page.json` into `corrupt-*/` before rewriting."""
+    page_json = folder / "page.json"
+    if not page_json.is_file():
         return None
-    if (entry.get("incomplete") or not entry.get("rows") or not entry.get("raw_sha256")
-            or compute_content_hash(raw_file(folder, entry)) != entry["raw_sha256"]):
+    quarantine = Path(tempfile.mkdtemp(dir=folder, prefix="corrupt-"))
+    target = quarantine / "page.json"
+    try:
+        page_json.replace(target)
+        atomic_write_text(quarantine / "reason.txt", reason + "\n", newline="")
+        print(console.warn(f"Quarantined corrupt checkpoint {page_json} -> {target}: {reason}"), flush=True)
+        return target
+    except OSError:
+        return None
+
+
+def _validate_checkpoint_entry(folder: Path, entry: object, signature: str, number: int) -> Optional[str]:
+    """Return None when a checkpoint entry matches profile, bytes, checksum, and rows; else error reason."""
+    if not isinstance(entry, dict):
+        return "checkpoint metadata is not a JSON object"
+    if entry.get("spec_hash") != signature or entry.get("page") != number:
+        return "profile or page identity mismatch"
+    if entry.get("incomplete"):
+        return "checkpoint marked incomplete"
+    rows = entry.get("rows")
+    if not isinstance(rows, list) or not rows:
+        return "missing or empty derived rows"
+    if not all(isinstance(r, dict) and isinstance(r.get("kind"), str) and isinstance(r.get("value"), str) for r in rows):
+        return "malformed derived row entry"
+    expected_sha = entry.get("raw_sha256")
+    if not isinstance(expected_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
+        return "missing or invalid raw_sha256"
+    source_id = folder.parent.parent.parent.name if len(folder.parents) >= 3 else ""
+    if "source_sha256" in entry and re.fullmatch(r"[0-9a-f]{64}", source_id):
+        if entry["source_sha256"] != source_id:
+            return f"source_sha256 mismatch (expected {source_id}, got {entry['source_sha256']!r})"
+    raw_path = raw_file(folder, entry)
+    if not raw_path.is_file():
+        return f"missing raw Markdown file {raw_path.name}"
+    if compute_content_hash(raw_path) != expected_sha:
+        return "raw Markdown checksum mismatch"
+    try:
+        raw_text = raw_path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return f"unreadable raw Markdown ({exc})"
+    if completion_problem(raw_text) is not None:
+        return "raw Markdown failed completion integrity check"
+    canonical_rows = rows_from_markdown(raw_text)
+    if rows != canonical_rows:
+        return "derived rows disagree with raw Markdown"
+    return None
+
+
+def cached_page(folder, signature, number):
+    page_json = folder / "page.json"
+    if not page_json.exists():
+        return None
+    entry = safe_load_json_cache(page_json, "ocria_chapter")
+    if entry is None:
+        print(console.warn(f"Rejected corrupt OCRia checkpoint on page {number}: {page_json}"), flush=True)
+        return None
+    # Profile mismatch is a normal cache miss (avoid warning noise when switching profiles).
+    if entry.get("spec_hash") != signature or entry.get("page") != number:
+        return None
+    problem = _validate_checkpoint_entry(folder, entry, signature, number)
+    if problem is not None:
+        print(console.warn(f"Rejected OCRia checkpoint on page {number}: {problem}"), flush=True)
         return None
     attach_retry_evidence(folder, entry)
     return entry
@@ -473,7 +623,7 @@ def extract_pages(source, doc, numbers, cache, spec):
     slots, mtp = spec.get("slots", 1), spec.get("mtp", 0)
     max_tokens = spec.get("max_tokens", 24576)
     models = [config.OCRIA_MODEL_DIR/name for name in FILES]
-    pages, missing = {}, []
+    pages, missing, reused = {}, [], set()
     cache.mkdir(exist_ok=True, parents=True)
     for n in numbers:
         folder = cache / str(n)
@@ -481,6 +631,7 @@ def extract_pages(source, doc, numbers, cache, spec):
         entry = cached_page(folder, signature, n)
         if entry is not None:
             pages[n] = entry
+            reused.add(n)
             print(console.ok(f"OCRia reused source page {n}"), flush=True)
         else:
             missing.append(n)
@@ -507,8 +658,20 @@ def extract_pages(source, doc, numbers, cache, spec):
             entry["warnings"].append(f"Page {n}: retried with one OCRia slot.")
         if not entry.get("incomplete"):
             entry["spec_hash"] = signature
+            source_id = folder.parent.parent.parent.name if len(folder.parents) >= 3 else ""
+            if re.fullmatch(r"[0-9a-f]{64}", source_id):
+                entry.setdefault("source_sha256", source_id)
             attach_retry_evidence(folder, entry)
-            atomic_write_json(folder / "page.json", entry)
+            page_json = folder / "page.json"
+            if page_json.is_file():
+                existing_entry = safe_load_json_cache(page_json, "ocria_chapter")
+                if existing_entry is None:
+                    _quarantine_corrupt_checkpoint(folder, "unreadable or corrupt JSON")
+                elif existing_entry.get("spec_hash") == signature and existing_entry.get("page") == n:
+                    existing_problem = _validate_checkpoint_entry(folder, existing_entry, signature, n)
+                    if existing_problem is not None:
+                        _quarantine_corrupt_checkpoint(folder, existing_problem)
+            atomic_write_json(page_json, entry)
             print(console.ok(f"OCRia page {n} in {entry['request_seconds']}s (checkpoint saved)"), flush=True)
         return entry
 
@@ -617,7 +780,12 @@ def extract_pages(source, doc, numbers, cache, spec):
         entry = pages[n]
         folder = cache / str(n)
         if not entry.get("incomplete"):
-            entry["raw_markdown"] = raw_file(folder, entry).read_bytes().decode("utf-8")
+            chosen_raw = raw_file(folder, entry)
+            if entry.get("raw_sha256") and compute_content_hash(chosen_raw) != entry["raw_sha256"]:
+                raise ValueError(f"OCRia checkpoint page {n} raw Markdown changed before publication.")
+            entry["raw_markdown"] = chosen_raw.read_bytes().decode("utf-8")
+            if n in reused and entry.get("rows") != rows_from_markdown(entry["raw_markdown"]):
+                raise ValueError(f"OCRia checkpoint page {n} derived rows disagree with raw Markdown.")
         entry["chunks"] = notebook_page_chunks(source, entry["rows"], folder/"chunks.json", n)
         result[n] = entry
     incomplete = [n for n, entry in result.items() if entry.get("incomplete")]
@@ -665,10 +833,17 @@ def regional_readings(doc, pages, cache, spec, *, all_pages=False, owner=None, a
                                       "raw": fingerprint(raw)})
             folder = cache / "regions" / signature
             record = safe_load_json_cache(folder / "reading.json", "regional OCR")
+            raw_region_path = folder / "raw.md"
+            raw_region_ok = (
+                not raw_region_path.is_file()
+                or compute_content_hash(raw_region_path) == record.get("sha256")
+                if isinstance(record, dict) else False
+            )
             if (isinstance(record, dict) and record.get("signature") == signature
                     and isinstance(record.get("markdown"), str) and record["markdown"].strip()
                     and not completion_problem(record["markdown"], region=True)
-                    and record.get("sha256") == fingerprint(record["markdown"])):
+                    and record.get("sha256") == fingerprint(record["markdown"])
+                    and raw_region_ok):
                 entry["region_readings"].append(dict(record, bbox=list(bounds)))
             else:
                 pending.append((number, bounds, signature, folder))

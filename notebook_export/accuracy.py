@@ -51,29 +51,90 @@ def load_decisions(path, digest, pages):
     return results
 
 
+_METADATA_RE = re.compile(r"<!--.*?-->|!\[(?:\\.|[^\]\n])*\](?:\([^)\n]*\))?", re.S)
+_SUBSTANTIVE_INLINE_RE = re.compile(
+    r"\\(?:d|t)?frac\b|\\(?:d{1,3}ot|vec|overrightarrow|hat|widehat|bar|overline|"
+    r"tilde|widetilde|sqrt|int|sum|prod|partial|nabla|approx|simeq|equiv|neq?|le[q]?|ge[q]?|pm|mp)\b"
+    r"|[=<>^/]"
+)
+_NEGATION_WORD_RE = re.compile(
+    r"\b(?:not|no|never|without|neither|nor|cannot|can't|don't|doesn't|didn't|"
+    r"isn't|aren't|wasn't|weren't|won't|wouldn't|shouldn't|couldn't|non-[a-z]+)\b",
+    re.I,
+)
+
+
+def _strip_metadata(text):
+    return _METADATA_RE.sub(" ", text)
+
+
+def _is_equation_or_expression(match, expr):
+    from .localvault_ocria_benchmark import display_math
+    return display_math(match) or "=" in expr or bool(_SUBSTANTIVE_INLINE_RE.search(expr))
+
+
+def _unclosed_math_delims(text):
+    from .localvault_ocria_benchmark import MATH
+    body = _strip_metadata(text)
+    remainder = MATH.sub(" ", body)
+    if re.search(r"(?<!\\)\$\$", remainder):
+        return True
+    # Count unescaped single '$'
+    dollars = 0
+    i = 0
+    while i < len(remainder):
+        if remainder[i] == "\\":
+            i += 2
+            continue
+        if remainder[i] == "$":
+            dollars += 1
+        i += 1
+    if dollars % 2 == 1:
+        return True
+    if remainder.count(r"\[") != remainder.count(r"\]") or remainder.count(r"\(") != remainder.count(r"\)"):
+        return True
+    return False
+
+
 def equations(text):
-    from .localvault_ocria_benchmark import MATH, math_value, display_math
-    return [math_value(m) for m in MATH.finditer(text) if display_math(m) or "=" in math_value(m)]
+    from .localvault_ocria_benchmark import MATH, math_value
+    body = _strip_metadata(text)
+    return [
+        math_value(m)
+        for m in MATH.finditer(body)
+        if _is_equation_or_expression(m, math_value(m))
+    ]
+
+
+def all_math_expressions(text):
+    """Return every body math expression (including bare single-variable inline math)."""
+    from .localvault_ocria_benchmark import MATH, math_value
+    body = _strip_metadata(text)
+    return [math_value(m) for m in MATH.finditer(body)]
 
 
 def retry_omissions(selected, attempts):
-    """Compare intact equations only, without treating a failed draft as truth."""
+    """Compare intact equations only (preserving multiplicity), without treating a failed draft as truth."""
     from .localvault_ocria_benchmark import MATH, math_value
 
     def formulas(raw):
-        for match in MATH.finditer(raw):
+        body = _strip_metadata(raw)
+        for match in MATH.finditer(body):
             expr = math_value(match).strip()
             if expr:
                 yield expr
 
-    seen = {normalize(expr) for expr in formulas(selected)}
+    selected_counts = Counter(normalize(expr) for expr in formulas(selected))
     missing = []
+    seen_missing = set()
     for attempt in attempts:
+        attempt_counts = Counter()
         for expr in formulas(attempt):
             key = normalize(expr)
-            if key not in seen:
+            attempt_counts[key] += 1
+            if attempt_counts[key] > selected_counts[key] and (key, attempt_counts[key]) not in seen_missing:
                 missing.append(expr)
-                seen.add(key)
+                seen_missing.add((key, attempt_counts[key]))
     return missing
 
 
@@ -130,14 +191,20 @@ def notation_risks(text):
 
 
 def repeated_span(text):
-    """Report repeated runs without deleting legitimate repeated derivations."""
+    """Report repeated runs (including 2x consecutive equations) without deleting legitimate derivations."""
     blocks = [" ".join(b.split()) for b in re.split(r"\n\s*\n", text) if b.strip()]
+    for i, block in enumerate(blocks[:-1]):
+        is_math_block = ("$" in block or r"\[" in block or r"\(" in block) and bool(
+            "=" in block or _SUBSTANTIVE_INLINE_RE.search(block)
+        )
+        if block == blocks[i + 1] and (len(block) >= 24 or is_math_block):
+            return [i + 1, i + 2]
     for i, block in enumerate(blocks[:-2]):
-        if len(block) >= 24 and block == blocks[i+1] == blocks[i+2]:
-            return [i+1, i+2]
+        if len(block) >= 24 and block == blocks[i + 1] == blocks[i + 2]:
+            return [i + 1, i + 2]
     first = {}
     for i in range(len(blocks) - 2):
-        triple = tuple(blocks[i:i+3])
+        triple = tuple(blocks[i : i + 3])
         if len(set(triple)) < 2 or sum(map(len, triple)) < 45:
             continue
         prev = first.setdefault(triple, i)
@@ -172,16 +239,21 @@ def numeric_table(text):
 def math_checks(text):
     issues = []
     from .localvault_ocria_benchmark import MATH, math_value, display_math
-    spans = (m for m in MATH.finditer(text) if display_math(m) or "=" in math_value(m))
+    body = _strip_metadata(text)
+    if _unclosed_math_delims(body):
+        issues.append("Unclosed or unmatched math delimiter. Check for truncated output.")
+    spans = (m for m in MATH.finditer(body) if _is_equation_or_expression(m, math_value(m)))
     for index, match in enumerate(spans, 1):
         expr = math_value(match)
         stripped = re.sub(r"\\(?:quad|qquad|,|;|!)", "", expr).strip()
         if re.search(r"(?:[=+*/−-]|\\(?:times|cdot|frac))$", stripped):
             # Inline formulas may continue directly in prose, e.g. "$x =$ length".
             prose_continues = (not display_math(match) and stripped.endswith(("+", "="))
-                               and re.match(r"[ \t]+[^\W\d_]", text[match.end():]))
+                               and re.match(r"[ \t]+[^\W\d_]", body[match.end():]))
             if not prose_continues:
                 issues.append(f"Equation {index} ends in an operator. Check for a missing term.")
+        if re.search(r"(?<!\\)[_^]\s*(?:$|[}_^]|\{\s*\})", stripped):
+            issues.append(f"Equation {index} has a bare or empty subscript/superscript. Check against the original.")
         if re.search(r"\\(?:d|t)?frac\s*\{\s*\}|\\(?:d|t)?frac\s*\{[^{}]*\}\s*\{\s*\}", expr):
             issues.append(f"Equation {index} has an empty fraction operand.")
         # Only check complete literal integer equalities. Never evaluate TeX.
@@ -195,12 +267,29 @@ def math_checks(text):
 
 
 def compare_readings(raw, regions):
-    """Compare complete normalized expressions. Overlap cannot count twice."""
-    full = {normalize(e): e for e in equations(raw)}
-    other = {normalize(e): e for region in regions for e in equations(region["markdown"])}
-    return {"full_only": [v for k, v in full.items() if k not in other],
-            "region_only": [v for k, v in other.items() if k not in full],
-            "shared_distinct": len(full.keys() & other.keys())}
+    """Compare complete normalized expressions. Overlapping regions cannot double-count,
+    but repeated occurrences inside the same reading ARE preserved."""
+    raw_items = [(normalize(e), e) for e in equations(raw)]
+    raw_counts = Counter(k for k, _ in raw_items)
+    raw_ex = {}
+    for k, e in raw_items:
+        raw_ex.setdefault(k, e)
+    # Take the max multiplicity observed in any single region so overlapping crops
+    # do not inflate counts, while a 2x duplicate inside a single crop IS detected.
+    region_counts = Counter()
+    region_ex = {}
+    for region in regions:
+        local = Counter()
+        for e in equations(region["markdown"]):
+            k = normalize(e)
+            local[k] += 1
+            region_ex.setdefault(k, e)
+        for k, cnt in local.items():
+            if cnt > region_counts[k]:
+                region_counts[k] = cnt
+    return {"full_only": [raw_ex[k] for k in (raw_counts - region_counts).elements()],
+            "region_only": [region_ex[k] for k in (region_counts - raw_counts).elements()],
+            "shared_distinct": len(raw_counts.keys() & region_counts.keys())}
 
 
 def verifier_notes(raw, entry):
@@ -362,9 +451,16 @@ def inspect(raw, assets, candidates, readings, digital=False, *, advanced=False,
         box = f.get("bbox")
         if not digital and f.get("source") not in ("manual", "digital"):
             description = f.get("caption", "")
-            if re.search(r"(?i)\bequation\b|[=≈≠]", description):
+            if re.search(r"(?i)\bequation\b|[=≈≠<>≤≥]|\\(?:frac|dot|vec|int|sum)\b", description):
                 issues.append(f"{f['figure_id']}: formula in diagram description. Check symbols and vector notation against the original.")
-            if re.search(r"(?i)\b(?:tangent|minimum|maximum|intercept|slope)\b", description):
+            if re.search(
+                r"(?i)\b(?:tangent|secant|minimum|maximum|local\s+min|local\s+max|intercept|slope|"
+                r"concave|convex|inflection|asymptote|linear|quadratic|exponential|logarithmic|"
+                r"sinusoidal|monotonic|increasing|decreasing|rising|falling|peak|valley|"
+                r"zero\s+crossing|area\s+under|proportional|converges?|diverges?)\b|"
+                r"\(\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*\)",
+                description,
+            ):
                 issues.append(f"{f['figure_id']}: graph interpretation in description. Verify against the original.")
         if f.get("uncertain") or f["asset_type"] == "full_page_fallback":
             issues.append(f"Unresolved figure {f['figure_id']}.")
@@ -587,13 +683,48 @@ def structure_audit(raw, readings):
 
 
 def compare_prose(raw, readings):
-    """Find unanchored word runs, excluding equations, markup, diagrams and numeric tables."""
+    """Find unanchored word runs and short negated/altered clauses, excluding equations and markup."""
     from .localvault_ocria_benchmark import MATH
 
-    def words(s):
+    def strip_to_prose(s):
         s = MATH.sub(" ", s)
         s = re.sub(r"<table\b.*?</table>|!\[[^\]]*\]|<!--.*?-->|<[^>]+>", " ", s, flags=re.I|re.S)
-        return re.findall(r"[^\W\d_]+", s.casefold())
+        return s
+
+    def words(s):
+        return re.findall(r"[^\W\d_]+", strip_to_prose(s).casefold())
+
+    def short_clauses(s):
+        out = []
+        for chunk in re.split(r"[.!?\n;]+", strip_to_prose(s)):
+            toks = re.findall(r"[^\W\d_']+", chunk.casefold())
+            if toks and len(toks) < 6:
+                out.append(" ".join(toks))
+        return out
+
+    def negation_flips(text_a, text_b):
+        def polarity_map(s):
+            mapping = {}
+            for chunk in re.split(r"[.!?\n;]+", strip_to_prose(s)):
+                toks = re.findall(r"[a-zA-Z']+", chunk.casefold())
+                if not toks:
+                    continue
+                negs = len(_NEGATION_WORD_RE.findall(chunk))
+                core = tuple(w for w in toks if not _NEGATION_WORD_RE.fullmatch(w) and w not in ("do", "does", "did"))
+                if core:
+                    mapping.setdefault(core, []).append((negs, " ".join(toks)))
+            return mapping
+
+        pa = polarity_map(text_a)
+        pb = polarity_map(text_b)
+        flips = []
+        for core, items_b in pb.items():
+            if core in pa:
+                negs_a = {n for n, _ in pa[core]}
+                for nb, phrase in items_b:
+                    if nb not in negs_a:
+                        flips.append(phrase)
+        return flips
 
     def missing(tokens, other):
         spans = []
@@ -609,7 +740,30 @@ def compare_prose(raw, readings):
 
     def runs(seq):
         return set(zip(*(seq[i:] for i in range(6))))
+
     draft = words(raw)
     bands = [words(r["markdown"]) for r in readings]
-    return {"region_only": list(dict.fromkeys(phrase for b in bands for phrase in missing(b, runs(draft)))),
-            "draft_only": missing(draft, set().union(*(runs(b) for b in bands))) if bands else []}
+    draft_runs = runs(draft)
+    region_only = [phrase for b in bands for phrase in missing(b, draft_runs)]
+    draft_only = missing(draft, set().union(*(runs(b) for b in bands))) if bands else []
+
+    # Catch short (<6 word) negation flips and altered short clauses.
+    draft_short = set(short_clauses(raw))
+    all_region_short = set()
+    for r in readings:
+        md = r["markdown"]
+        region_only.extend(negation_flips(raw, md))
+        draft_only.extend(negation_flips(md, raw))
+        r_short = short_clauses(md)
+        all_region_short.update(r_short)
+        for clause in r_short:
+            # Flag short clauses not contained in draft words
+            ctoks = tuple(clause.split())
+            if len(ctoks) >= 2 and clause not in draft_short and not any(
+                draft[i : i + len(ctoks)] == list(ctoks) for i in range(max(0, len(draft) - len(ctoks) + 1))
+            ):
+                region_only.append(clause)
+    return {
+        "region_only": list(dict.fromkeys(region_only)),
+        "draft_only": list(dict.fromkeys(draft_only)),
+    }

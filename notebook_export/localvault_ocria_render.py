@@ -333,6 +333,37 @@ def _layout_matrix_paragraphs(document, protected, matrices):
         protected[key] = display
 
 
+def _unbalanced_braces(value: str) -> bool:
+    depth = 0
+    i = 0
+    n = len(value)
+    while i < n:
+        ch = value[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth < 0:
+                return True
+        i += 1
+    return depth != 0
+
+
+def _has_bare_script(value: str) -> bool:
+    for m in re.finditer(r"[_^]\s*(?:$|[}_^]|\{\s*\})", value):
+        bs = 0
+        j = m.start() - 1
+        while j >= 0 and value[j] == "\\":
+            bs += 1
+            j -= 1
+        if bs % 2 == 0:
+            return True
+    return False
+
+
 def convert(markdown, warnings, *, figure_markers=None, resolved_figures=None, figure_widths=None, layout=False):
     """Let Pandoc handle prose and tables. Only insert TeX built by the local math guard."""
     protected = {}
@@ -396,8 +427,20 @@ def convert(markdown, warnings, *, figure_markers=None, resolved_figures=None, f
             value = value[2:-2].strip()
         safe = latex("math", value)
         if not safe:
+            # Do not silently regroup unbalanced braces/scripts (e.g. \frac{1}{a+b+c
+            # -> \frac{1}{a+b+c}}). Fall back to escaped source with an explicit warning.
+            has_structural_ambiguity = _has_bare_script(value) or _unbalanced_braces(value)
+            if has_structural_ambiguity:
+                warning = f"Unsupported or ambiguous math (check original grouping/scripts): {value[:100]}"
+                if warning not in warnings:
+                    warnings.append(warning)
+                return protect(r"\checkline{" + escape_latex_text(" ".join(value.split())) + "}")
             repaired = _sanitize_math_block(value, display=False)
             safe = latex("math", repaired[1:-1])
+            if safe:
+                warning = f"Repaired malformed math (check original grouping/scripts): {value[:100]}"
+                if warning not in warnings:
+                    warnings.append(warning)
         if not safe:
             warning = f"Unsupported math: {value[:100]}"
             if warning not in warnings:

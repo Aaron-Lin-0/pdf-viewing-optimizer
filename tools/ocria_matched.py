@@ -6,9 +6,12 @@ from contextlib import closing
 import hashlib
 import itertools
 import json
+import os
 from pathlib import Path
+import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -34,8 +37,33 @@ def read(path):
 
 
 def save(path, data):
-    with path.open("x", encoding="utf8") as stream:
-        json.dump(data, stream, indent=2, sort_keys=True)
+    path = Path(path)
+    payload = json.dumps(data, indent=2, sort_keys=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf8") as stream:
+            stream.write(payload)
+            stream.flush()
+            try:
+                os.fsync(stream.fileno())
+            except OSError:
+                pass
+        # Exclusive publish: hard-link fails cleanly if target already exists (no torn writes or overwrites).
+        try:
+            os.link(tmp_path, path)
+        except FileExistsError:
+            raise
+        except OSError:
+            if path.exists():
+                raise FileExistsError(path)
+            with path.open("x", encoding="utf8") as stream:
+                stream.write(payload)
+    finally:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def digest(path):
@@ -144,6 +172,68 @@ def freeze(manifest_path, sources, root):
     print("Plan only. No inference. Plan SHA-256", digest(root / "plan.json"))
 
 
+def _validate_result_record(folder: Path, label: str, arm: str, plan: dict | None = None) -> dict:
+    """Validate a saved `result.json` alongside its raw/response artifacts."""
+    result_path = folder / "result.json"
+    try:
+        record = read(result_path)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Corrupt or unreadable benchmark result {result_path}: {exc}") from exc
+    require(isinstance(record, dict), f"Invalid result object in {result_path}")
+    require(record.get("label") == label and record.get("arm") == arm, "Misplaced result")
+    files = record.get("files")
+    require(isinstance(files, dict), f"Missing or invalid 'files' map in {result_path}")
+    for name, expected_sha in files.items():
+        require(
+            isinstance(name, str) and name in ("raw.md", "response.json"),
+            f"Unexpected artifact entry {name!r} in {result_path}",
+        )
+        require(
+            isinstance(expected_sha, str) and re.fullmatch(r"[0-9a-f]{64}", expected_sha),
+            f"Invalid checksum for {name} in {result_path}",
+        )
+        artifact = folder / name
+        require(artifact.is_file(), f"Missing recorded artifact {artifact}")
+        require(digest(artifact) == expected_sha, f"Changed prediction: {artifact}")
+    # Reject unrecorded raw/response artifacts sitting alongside result.json.
+    for name in ("raw.md", "response.json"):
+        artifact = folder / name
+        if artifact.exists():
+            require(name in files, f"Unrecorded artifact {artifact} disagrees with {result_path}")
+    # Validate optional identity/schema fields when present (backward compatible with legacy records).
+    if "schema_version" in record:
+        require(record["schema_version"] == 1, f"Unsupported result schema_version in {result_path}")
+    if plan and "plan_sha256" in record and plan.get("_plan_sha256"):
+        require(record["plan_sha256"] == plan["_plan_sha256"], f"Plan digest mismatch in {result_path}")
+    if plan and "source_sha256" in record:
+        sources = plan.get("identity", {}).get("sources", {})
+        doc_key = label.split("-", 1)[0]
+        if doc_key in sources:
+            require(record["source_sha256"] == sources[doc_key], f"Source digest mismatch in {result_path}")
+    status = record.get("status")
+    if status == "awaiting source grading":
+        require("raw.md" in files and (folder / "raw.md").is_file(),
+                f"Result marked awaiting source grading without raw.md: {result_path}")
+        raw_bytes = (folder / "raw.md").read_bytes()
+        try:
+            raw_text = raw_bytes.decode("utf8")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"Invalid UTF-8 in {folder / 'raw.md'}: {exc}") from exc
+        if "raw_sha256" in record:
+            require(record["raw_sha256"] == hashlib.sha256(raw_bytes).hexdigest(),
+                    f"raw_sha256 mismatch in {result_path}")
+        if "rows" in record:
+            require(record["rows"] == ocr.rows_from_markdown(raw_text),
+                    f"Derived rows disagree with raw.md in {result_path}")
+        if "rows_sha256" in record:
+            canonical_rows = json.dumps(
+                ocr.rows_from_markdown(raw_text), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+            ).encode("utf8")
+            require(hashlib.sha256(canonical_rows).hexdigest() == record["rows_sha256"],
+                    f"rows_sha256 disagrees with raw.md in {result_path}")
+    return record
+
+
 def pending(root, plan):
     """Each reservation consumes one slot, even if the process dies during HTTP."""
     batches = []
@@ -156,11 +246,7 @@ def pending(root, plan):
                 if not folder.exists():
                     todo.append(label)
                 elif (folder / "result.json").exists():
-                    record = read(folder / "result.json")
-                    require(record["label"] == label and record["arm"] == arm, "Misplaced result")
-                    for name in ("raw.md", "response.json"):
-                        if record["files"].get(name):
-                            require(digest(folder / name) == record["files"][name], "Changed prediction")
+                    _validate_result_record(folder, label, arm, plan)
                 else:
                     print("Interrupted reservation retained as a loss:", folder.name)
             if todo:
@@ -207,6 +293,19 @@ def request(root, label, arm, png, prompt, endpoint, session_id):
         for name in ("raw.md", "response.json"):
             if (folder / name).is_file():
                 result["files"][name] = digest(folder / name)
+        result["schema_version"] = 1
+        if (folder / "raw.md").is_file() and result["status"] == "awaiting source grading":
+            try:
+                raw_text = (folder / "raw.md").read_bytes().decode("utf8")
+            except UnicodeDecodeError as exc:
+                result["status"] = "failed"
+                result["error"] = f"Invalid UTF-8 in raw.md: {exc}"
+            else:
+                result["raw_sha256"] = result["files"]["raw.md"]
+                canonical_rows = json.dumps(
+                    ocr.rows_from_markdown(raw_text), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+                ).encode("utf8")
+                result["rows_sha256"] = hashlib.sha256(canonical_rows).hexdigest()
         save(folder / "result.json", result)
     return result["status"]
 
@@ -233,6 +332,7 @@ def monitor(stop, path):
 def live(manifest_path, sources, root, pin):
     require(digest(root / "plan.json") == pin, "Expected the exact plan SHA-256")
     plan = read(root / "plan.json")
+    plan["_plan_sha256"] = pin
     require(plan["identity"] == identities(manifest_path, sources), "Plan inputs changed")
     m = read(manifest_path)
     texts = prompts(m)
