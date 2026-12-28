@@ -70,7 +70,9 @@ class NotebookDialogTests(unittest.TestCase):
             (cache / "review.json").write_text(json.dumps({
                 "engine": "ocria", "source": "synthetic.pdf", "outline": {"1": {"chapter": "Test"}},
                 "pages": {"1": {"page": 1, "raw_markdown": "Test equation $x^2$.",
-                                "rows": [{"kind": "text", "value": "Test"}], "warnings": []}}}))
+                                "rows": [{"kind": "text", "value": "Test equation"},
+                                         {"kind": "math", "value": "x^2"},
+                                         {"kind": "text", "value": "."}], "warnings": []}}}))
             dialog = show_notebook(root)
 
             def walk(parent):

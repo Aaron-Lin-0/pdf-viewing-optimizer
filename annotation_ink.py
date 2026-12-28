@@ -432,7 +432,6 @@ def _bounded_envelope(bounds):
 def compact_ink_runs(writer, source_reader=None, *, bounded=False, keep_native=(), inline_forms=False):
     """Replace consecutive opaque ink with static appearances in annotation order."""
     from handwriting import opaque_drawing
-    from tools.vector_study_placement import candidate_placement, verify_placement
     if keep_native and not bounded:
         raise ValueError('Native-stroke fallback is only supported for bounded study research.')
     if inline_forms and not bounded:
@@ -468,6 +467,7 @@ def compact_ink_runs(writer, source_reader=None, *, bounded=False, keep_native=(
             else:
                 reason = None
                 if bounded:
+                    from tools.vector_study_placement import candidate_placement, verify_placement
                     try:
                         rect,box,matrix = annot['/Rect'],form['/BBox'],form.get('/Matrix',IDENTITY)
                         _bounded_envelope(rect)

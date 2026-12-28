@@ -834,11 +834,22 @@ def regional_readings(doc, pages, cache, spec, *, all_pages=False, owner=None, a
             folder = cache / "regions" / signature
             record = safe_load_json_cache(folder / "reading.json", "regional OCR")
             raw_region_path = folder / "raw.md"
-            raw_region_ok = (
-                not raw_region_path.is_file()
-                or compute_content_hash(raw_region_path) == record.get("sha256")
-                if isinstance(record, dict) else False
-            )
+            raw_region_ok = False
+            if isinstance(record, dict):
+                if not raw_region_path.is_file():
+                    raw_region_ok = True
+                else:
+                    try:
+                        raw_region_text = raw_region_path.read_bytes().decode("utf-8")
+                    except (OSError, UnicodeDecodeError):
+                        raw_region_ok = False
+                    else:
+                        lf = raw_region_text.replace("\r\n", "\n")
+                        expected_sha = record.get("sha256")
+                        raw_region_ok = any(
+                            fingerprint(v) == expected_sha
+                            for v in (raw_region_text, lf, lf.replace("\n", "\r\n"))
+                        )
             if (isinstance(record, dict) and record.get("signature") == signature
                     and isinstance(record.get("markdown"), str) and record["markdown"].strip()
                     and not completion_problem(record["markdown"], region=True)

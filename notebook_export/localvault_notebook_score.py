@@ -386,14 +386,24 @@ def check_source(refs, digest):
 def evaluate(data, refs, page=None):
     """Score the final transcription rows, never a draft in place of verified rows."""
     if "pages" in data:
-        check_source(refs, data.get("sha256"))
+        sha_a = data.get("sha256")
+        sha_b = data.get("source_sha256")
+        if sha_a and sha_b and sha_a != sha_b:
+            raise ValueError("Review bundle hashes disagree: sha256 != source_sha256")
+        source_digest = sha_a or sha_b
+        check_source(refs, source_digest)
         pages = data["pages"]
     else:
         if not page:
             raise ValueError("Specify --page for a standalone draft.json")
         if data.get("page", page) != page:
             raise ValueError("Draft page number does not match --page")
-        check_source(refs, data.get("sha256"))
+        sha_a = data.get("sha256")
+        sha_b = data.get("source_sha256")
+        if sha_a and sha_b and sha_a != sha_b:
+            raise ValueError("Draft hashes disagree: sha256 != source_sha256")
+        source_digest = sha_a or sha_b
+        check_source(refs, source_digest)
         pages = {str(page): data}
     result = {}
     for n, checks in refs.items():
@@ -410,7 +420,7 @@ def evaluate(data, refs, page=None):
     return {
         "scorer_version": VERSION,
         "pages": result,
-        "source_sha256": data.get("sha256"),
+        "source_sha256": source_digest,
         "unscored_pages": [n for n in pages if n not in result],
     }
 
