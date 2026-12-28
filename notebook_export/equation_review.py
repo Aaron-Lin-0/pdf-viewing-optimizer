@@ -13,6 +13,7 @@ from PIL import ImageChops
 
 from . import config
 from .accuracy import equations
+from .notation_evidence import frame_key, differences
 from .localvault_notebook_score import normalize
 from .localvault_notebook_vision import latex
 from .source_evidence import crop_page, structure, signature
@@ -69,9 +70,11 @@ def align_readings(rows, readings):
         return
     originals = [normalize(row["expression"]) for row in rows]
     known = set(originals)
+    frames = [frame_key(row["expression"]) for row in rows]
     for reading in readings:
         alternatives = equations(reading["markdown"])
         tokens = [normalize(e) for e in alternatives]
+        alt_frames = [frame_key(e) for e in alternatives]
         for idx, other in enumerate(tokens):
             if other in known or len(other) < 4 or len(other) > 160:
                 continue
@@ -80,21 +83,34 @@ def align_readings(rows, readings):
                       for i, orig in enumerate(originals)
                       if 4 <= len(orig) <= 160 and .65 <= len(orig)/len(other) <= 1.5]
             scores.sort(reverse=True)
-            if not scores or scores[0][0] < .75 or (len(scores)>1 and scores[0][0]-scores[1][0] < .08):
-                continue
-            ratio, i = scores[0]
+            weak = not scores or scores[0][0] < .75 or (len(scores)>1 and scores[0][0]-scores[1][0] < .08)
+            if weak:
+                key = alt_frames[idx]
+                if (len(key)<8 or "=" not in key or frames.count(key)!=1 or alt_frames.count(key)!=1):
+                    continue
+                i=frames.index(key)
+                if len(originals[i])>160 or "frame marks" not in differences(rows[i]["expression"], alternatives[idx]):
+                    continue
+                ratio=SequenceMatcher(None, originals[i],other,autojunk=False).ratio()
+            else:
+                ratio, i = scores[0]
             if any(j != idx and len(t) <= 160 and SequenceMatcher(
                     None, originals[i], t, autojunk=False).ratio() >= ratio for j, t in enumerate(tokens)):
                 continue
             a = signature(rows[i]["expression"])
             b = signature(alternatives[idx])
             changed = [key for key in a if a[key] != b[key]]
+            changed.extend(differences(rows[i]["expression"], alternatives[idx]))
             delta = []
             for tag, l, r, u, v in SequenceMatcher(None,originals[i],other,autojunk=False).get_opcodes():
                 if tag != "equal":
-                    delta.append({"draft":list(originals[i][l:r]), "other":list(other[u:v])})
+                    a_tokens,b_tokens = originals[i][l:r],other[u:v]
+                    if (len(a_tokens)==len(b_tokens) and "symbol case" not in changed
+                            and any(x!=y and x.casefold()==y.casefold() for x,y in zip(a_tokens,b_tokens))):
+                        changed.append("symbol case")
+                    delta.append({"draft":list(a_tokens), "other":list(b_tokens)})
             rows[i].setdefault("alternatives", []).append(dict(
-                bbox=reading["bbox"], expression=alternatives[idx], structural_changes=changed, token_changes=delta))
+                bbox=reading["bbox"], expression=alternatives[idx], structural_changes=changed, token_changes=delta, review_only=weak))
             hint = "Check alternate reading: "+(", ".join(changed) if changed else "different symbols or signs")+"."
             if hint not in rows[i]["issues"]:
                 rows[i]["issues"].append(hint)

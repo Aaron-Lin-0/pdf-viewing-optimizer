@@ -60,7 +60,7 @@ def _validate_item_decision(item_id, item, pages):
             raise ValueError(f"Equation anchor changed for {item_id}. Review again.")
         row = matched[0]
         alternatives = row.get("alternatives") or []
-        if action == "accept_suggestion" and (len(alternatives)!=1 or
+        if action == "accept_suggestion" and (len(alternatives)!=1 or alternatives[0].get("review_only") or
                 item.get("suggestion") != alternatives[0].get("expression")):
             raise ValueError(f"Suggestion changed for {item_id}. Review again.")
         boxes = row.get("source_boxes") or []
@@ -266,7 +266,11 @@ def _inconsistent_trig_cells(value):
 def notation_risks(text):
     """Review cues only. Never infer a replacement from a physical identity."""
     issues = []
-    for i, value in enumerate(equations(text), 1):
+    from .notation_evidence import inconsistent_scale
+    expressions = equations(text)
+    for i, value in enumerate(expressions, 1):
+        if i>1 and inconsistent_scale(expressions[i-2],value):
+            issues.append(f"Equations {i-1} and {i}: inconsistent factor across implication. Check cancellation marks against the original.")
         compact = re.sub(r"\s+|&", "", value)
         prefix = f"Equation {i}: "
         if _inconsistent_trig_cells(value):

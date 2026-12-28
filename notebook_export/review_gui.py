@@ -65,7 +65,7 @@ def build_review_queue(report):
             boxes = row.get("source_boxes") or []
             if len(boxes) == 1 and _valid_bbox(boxes[0]):
                 source_bbox = [float(v) for v in boxes[0]]
-            if len(alts) == 1 and isinstance(alts[0], dict):
+            if len(alts) == 1 and isinstance(alts[0], dict) and not alts[0].get("review_only"):
                 cand = alts[0].get("expression")
                 if isinstance(cand, str) and cand.strip() and cand != expr:
                     suggestion = cand
