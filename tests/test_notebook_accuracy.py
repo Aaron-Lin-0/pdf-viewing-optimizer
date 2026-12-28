@@ -316,6 +316,21 @@ class AccuracyTests(unittest.TestCase):
         self.assertNotIn("assets/wrong.png", tex)
         self.assertIn("assets/source-p1.png", (self.root/"notebook.md").read_text("utf8"))
 
+    @unittest.skipUnless(shutil.which("pandoc"), "Pandoc required")
+    def test_fast_single_axis_preserves_graph_and_withholds_claim(self):
+        from notebook_export.localvault_figures import ResolvedFigure
+        fig = ResolvedFigure("p1-f1",1,"Graph with guessed slope","drawing",
+                             (200,120,270,500),"assets/old.png","png_crop",.9,False)
+        pages = {1: dict(page=1,warnings=[],raw_markdown="![drawing: Graph with guessed slope]")}
+        with pdfium.PdfDocument(self.source) as doc, pymupdf.open(self.source) as source, patch(
+                "notebook_export.localvault_figures.resolve_page_figures",return_value=([fig],[])), patch.object(
+                accuracy,"embedded_regions",return_value=[{"bbox":[100,90,900,600],"kind":"embedded image"}]):
+            tex=nb.build_sources(self.root,"Notes",pages,{},doc,placement_source=source)
+        self.assertIn("context-p1-1.png",tex)
+        self.assertNotIn("guessed slope",tex)
+        self.assertEqual(pages[1]["inspection"]["expanded_crops"][0]["context_box"],[100,90,900,600])
+        self.assertIn("guessed slope",(self.root/"source-1.md").read_text())
+
     def test_strip_crop_includes_both_sides_of_embedded_slide(self):
         from notebook_export.localvault_figures import ResolvedFigure
         from dataclasses import replace

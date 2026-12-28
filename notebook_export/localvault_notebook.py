@@ -1209,6 +1209,19 @@ def build_sources(
                 context = checks.shared_placement_band(resolved_figs, snapshot)
                 ambiguous = [{"figures":[f.figure_id for f in resolved_figs],
                               **(context or {"context": "assets/"+snapshot.name})}]
+            elif (accuracy == "fast" and placement_source is not None and not has_edit
+                  and len(resolved_figs) == 1 and not entry.get("digital")
+                  and resolved_figs[0].source == "deterministic" and resolved_figs[0].bbox
+                  and not resolved_figs[0].uncertain and not markers[0].is_mermaid):
+                # A narrow component can be just one axis of an embedded plot.
+                # Never choose among multiple plausible parent placements.
+                box = resolved_figs[0].bbox
+                parents = [r for r in checks.embedded_regions(placement_source,n)
+                           if checks.fraction_covered(box,r["bbox"]) >= .85
+                           and checks.fraction_covered(r["bbox"],box) < .5]
+                if len(parents) == 1:
+                    snapshot = save_snapshot(folder/"assets", n, doc=doc)
+                    expanded = checks.expand_embedded_crops(resolved_figs, parents, snapshot)
             elif snapshot and accuracy != "fast":
                 expanded = checks.expand_embedded_crops(resolved_figs, candidates, snapshot)
                 if len(markers) == len(resolved_figs):
@@ -1225,6 +1238,13 @@ def build_sources(
                     fig.display_caption = "Source diagram. See the accompanying caption below."
                     caption_checks.append(f"{fig.figure_id}: check the diagram against {label}. "
                                           "The generated description was withheld in favor of the numbered caption.")
+                elif (not label and not entry.get("digital") and fig.source in ("deterministic","embedded context")
+                      and fig.figure_id not in (figure_overrides or {}) and not marker.is_mermaid
+                      and re.search(r"(?i)\b(graph|plots?|curve|diagram)\b",fig.caption)
+                      and (fig.source == "embedded context" or
+                           (len(resolved_figs)>1 and any(f.asset_type=="full_page_fallback" for f in resolved_figs)))):
+                    fig.display_caption = "Source detail. Verify the diagram and labels against the original."
+                    caption_checks.append(f"{fig.figure_id}: unverified diagram association. Description withheld.")
             width_for = getattr(resolved_theme, "figure_width_fraction", None)
             if width_for:
                 figure_widths = {f.figure_id: width_for(f.figure_id, f.bbox, uncertain=f.uncertain or f.asset_type == "full_page_fallback")
@@ -1395,6 +1415,11 @@ def build_sources(
                 figure_widths=figure_widths,
                 layout=not resolved_theme.native_defaults and not template_path,
             )
+            if (expanded and not heading_emitted and n != first_page_num and not template_path
+                    and not resolved_theme.native_defaults and resolved_theme.columns == 1
+                    and page_tex.lstrip().startswith(r"\lvfigure")):
+                height = resolved_theme.figure_max_height
+                body_tex[before_marker] = rf"\Needspace{{\dimexpr{height}+8\baselineskip\relax}}"
             if entry.get("native_bands"):
                 # Size PDF glyphs from the measured source body, capped by
                 # the available column. Raster details carry source DPI.
@@ -1789,7 +1814,7 @@ def _stage_compile_and_publish(
         if accuracy != "fast" and any("raw_markdown" not in p for p in pages.values()):
             raise ValueError("Advanced review requires Markdown pages. Use fast for legacy structured caches.")
         placement_source = None
-        if source_check and (accuracy != "fast" or any(p.get("raw_markdown", "").count("![") >= 2 for p in pages.values())):
+        if source_check and (accuracy != "fast" or any("![" in p.get("raw_markdown", "") for p in pages.values())):
             import pymupdf
             placement_source = readers.enter_context(pymupdf.open(snapshot_path))
         from .page_rasters import RasterCache
