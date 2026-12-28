@@ -16,15 +16,22 @@ import threading
 import time
 import uuid
 
-import pypdfium2 as pdfium
-from PIL import Image
-import requests
-
 if __package__ in ("", None):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from notebook_export import config, localvault_ocria_benchmark as ocr, source_evidence
-from notebook_export.localvault_utils import acquire_run_lock, release_run_lock, compute_content_hash
+try:
+    import pypdfium2 as pdfium
+    from PIL import Image
+    import requests
+    from notebook_export import config, localvault_ocria_benchmark as ocr, source_evidence
+    from notebook_export.localvault_utils import acquire_run_lock, release_run_lock, compute_content_hash
+except ImportError as exc:
+    if __name__ == "__main__":
+        raise SystemExit(
+            f"{exc}. Install requirements-notebook.txt in the optimizer environment "
+            "(see docs/notebooks.md for optional setup and recovery)."
+        ) from exc
+    raise
 
 
 def require(condition, message):

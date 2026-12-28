@@ -61,6 +61,57 @@ def fresh_folder(source):
     return str(candidate)
 
 
+def summarize_export_status(report):
+    """Build a concise completion status line keeping every review signal visible."""
+    if not isinstance(report, dict):
+        return "Could not read review.json. Check the output folder."
+    pages = report.get("pages")
+    held = report.get("original_pages", [])
+    flagged = report.get("review_flags_by_source_page", {})
+    raw_warnings = report.get("warnings", [])
+    math = report.get("math_status_counts", {})
+    if (
+        not isinstance(pages, dict)
+        or not isinstance(held, list)
+        or not isinstance(flagged, dict)
+        or not isinstance(raw_warnings, list)
+        or not isinstance(math, dict)
+    ):
+        return "Could not read review.json. Check the output folder."
+    unsupported = math.get("unsupported", 0)
+    unresolved = math.get("unresolved", 0)
+    if (
+        not all(isinstance(p, dict) for p in pages.values())
+        or isinstance(unsupported, bool)
+        or isinstance(unresolved, bool)
+        or not isinstance(unsupported, int)
+        or not isinstance(unresolved, int)
+    ):
+        return "Could not read review.json. Check the output folder."
+
+    missing = [str(n) for n, p in pages.items() if p.get("incomplete")]
+    unchecked = max(0, unsupported) + max(0, unresolved)
+    warnings = len(raw_warnings)
+    details = []
+    if held:
+        details.append(f"{len(held)} original page(s)")
+    if unchecked:
+        details.append(f"{unchecked} unresolved math")
+    if flagged:
+        details.append(f"{len(flagged)} flagged page(s)")
+    if warnings:
+        details.append(f"{warnings} compiler warning(s)")
+
+    if missing:
+        msg = "Incomplete source page(s): " + ", ".join(missing)
+        if details:
+            msg += "; " + ", ".join(details)
+        return msg + ". Retry in a new folder. OCR accuracy is unmeasured."
+    if details:
+        return "Review needed: " + ", ".join(details) + ". Open Compare. OCR accuracy is unmeasured."
+    return "Export complete. Compare the transcription with the source. OCR accuracy is unmeasured."
+
+
 def show_notebook(parent):
     window = tk.Toplevel(parent)
     window.title("LaTeX notebook")
@@ -304,25 +355,10 @@ def show_notebook(parent):
             toggle(log, 11, show_log)
             status.set("Plan complete. No export was started.")
         else:
-            status.set("Export complete. Compare the transcription with the source.")
             try:
                 report = json.loads((destination / "review.json").read_text(encoding="utf-8"))
-                held = report.get("original_pages", [])
-                missing = [n for n, p in report["pages"].items() if p.get("incomplete")]
-                flagged = report.get("review_flags_by_source_page", {})
-                warnings = len(report.get("warnings", []))
-                if flagged or warnings:
-                    status.set(f"Review flagged pages ({len(flagged)}) and compiler warnings ({warnings}). "
-                               "OCR accuracy is unmeasured.")
-                math = report.get("math_status_counts", {})
-                unchecked = math.get("unsupported", 0) + math.get("unresolved", 0)
-                if unchecked:
-                    status.set(f"{unchecked} math expressions unresolved. Open Compare to check the draft.")
-                if held:
-                    status.set(f"Showing {len(held)} original page(s). Choose Compare to review the draft.")
-                if missing:
-                    status.set("Incomplete source pages: " + ", ".join(missing) + ". Retry in a new folder.")
-            except (OSError, ValueError, KeyError, AttributeError):
+                status.set(summarize_export_status(report))
+            except (OSError, ValueError, KeyError, AttributeError, TypeError):
                 status.set("Could not read review.json. Check the output folder.")
             for label, name in (("PDF", "notebook.pdf"), ("Review", "review.json"), ("TeX", "notebook.tex"),
                                 ("Markdown", "notebook.md"), ("Assets", "assets"), ("Folder", "")):

@@ -218,6 +218,35 @@ If interrupted before final export, rerun the same command. If a PDF was already
 
 Use `--from-cache DIR --render-only` with a LocalVault review bundle, an export-report folder, a compatible legacy structured-pages directory or a single OCRia profile. Supply the PDF as a positional argument if it moved. A recorded hash must match. Old bundles without a digest cannot establish provenance. Verify those manually before reusing them. Pass a fresh output directory even after a partial export. For legacy trial folders use `--from-trial DIR`. No model inference occurs during offline rendering.
 
+### Integrity, legacy compatibility and recovery
+
+- **Digest and derived-row provenance:** Loaded pages record `raw_provenance` (`"verified"` when `raw_sha256` matches, `"unavailable"` when omitted in a legacy bundle) and `rows_provenance` (`"verified"`, `"derived"`, or `"migrated_legacy"`). Valid legacy Windows CRLF/LF bundles remain accepted when their normalized or CRLF digest matches.
+- **Legacy pre-repair caption-math migration:** Only rows that match the exact previous `rows_from_markdown()` output for image-alt caption math auto-migrate: canonical `rows` are regenerated, the original list is retained under `previous_rows`, `rows_provenance` is set to `"migrated_legacy"`, and a warning is appended. Any other row/raw disagreement or digest mismatch fails with a `ValueError` naming the source path and recovery guidance, without modifying original files.
+- **Malformed review bundles and legacy `page-*/entry.json`:** Torn JSON, invalid UTF-8 in `raw.md`/`source-N.md`, non-object entries, invalid `warnings`, and invalid `outline` keys or values fail loudly with the file path and instructions to keep originals intact and inspect or re-export.
+- **Figure confidence metadata:** Non-numeric or unrecognized `confidence` values in figure markers are never trusted; `extract_figure_markers()` sets `uncertain: true`, `confidence_status: "unknown"`, and emits a warning. `format_figure_marker()` rejects invalid confidence values.
+- **Checkpoint quarantine:** When a corrupt or mismatched `page.json` is replaced during recovery, the previous evidence is moved non-destructively into a `corrupt-*/` subdirectory containing `page.json` and `reason.txt` inside the page checkpoint folder. Inspect `reason.txt` before deciding whether to keep or manually delete old quarantine folders after a verified export.
+- **Run locks and PID reuse:** New lock files write three lines including `ct_ns=<int>` (process creation timestamp in nanoseconds). On Windows without `psutil`, a `ctypes` fallback checks active PIDs and PID reuse conservatively; legacy two-line lock files remain supported conservatively.
+- **Matched benchmark records:** `tools/ocria_matched.py` writes `result.json` with exclusive creation, `"schema_version": 1`, `raw_sha256`, and `rows_sha256` (canonical derived-row SHA-256). Replay validation rejects torn metadata, unrecorded artifacts, and digest/row disagreements while keeping older valid v1 records readable.
+
+Illustrative synthetic page metadata (not measured accuracy output):
+
+~~~json
+{
+  "page": 1,
+  "raw_provenance": "unavailable",
+  "rows_provenance": "migrated_legacy",
+  "previous_rows": [{"kind": "text", "value": "..."}],
+  "warnings": ["Page 1: legacy derived rows regenerated from verified raw Markdown (previous_rows retained)."]
+}
+~~~
+
+If an export stops with unreadable or mismatched metadata:
+
+1. Leave the original PDF and existing bundle untouched.
+2. Inspect the exact file path reported in the error (or `corrupt-*/reason.txt` in the checkpoint cache).
+3. For missing dependencies or an unconfigured interpreter in `Create LaTeX Notebook.cmd`, run `Setup Dependencies.cmd` and install `requirements-notebook.txt` into `.venv` (or set `PDF_PYTHON`).
+4. Rerun into a fresh `--output` directory; valid completed page checkpoints are reused without repeating finished OCR work.
+
 ## Outputs and review
 
 | Artifact | Purpose |

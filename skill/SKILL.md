@@ -53,6 +53,8 @@ not apply to bitmap mode; never use it as an automatic fallback.
 
 Link each successful optimized copy and report its original/output sizes, percentage change, page count, and verification result. For several files, use a compact table and identify any failures. If a file did not shrink, say so.
 
+For optional offline evaluation of notebook drafts against independently prepared human references (without running OCR), `scripts/tools/score_notebook_fidelity.py` is bundled; see `docs/testing.md` in the release/repo for schema v3 metrics and limitations.
+
 Describe the check as identical rendering at 144 DPI in PDFium, not a guarantee for every renderer, zoom level, or interactive state. Do not promise faster Firefox scrolling: unique handwriting strokes remain, and speed must be measured separately.
 
 ## Direct viewing copies with verification

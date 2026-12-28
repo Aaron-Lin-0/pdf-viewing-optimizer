@@ -37,21 +37,42 @@ QPDF=['vendor/qpdf/LICENSE.html','vendor/qpdf/README.md','vendor/qpdf/bin/concrt
       'vendor/qpdf/bin/zlib-flate.exe']
 
 
+LAUNCHERS = [
+    'Create LaTeX Notebook.cmd',
+    'Create Viewing Copies.cmd',
+    'Inline Handwriting.cmd',
+    'Optimize Handwriting.cmd',
+    'Optimize PDF.cmd',
+    'Optimize Viewing PDF.cmd',
+    'Remove OCR.cmd',
+    'Setup Dependencies.cmd',
+    'Update PDF Viewing Optimizer.cmd',
+]
+CACHE_IGNORE = shutil.ignore_patterns('__pycache__', '*.pyc', '*.pyo')
+
+
+def _assert_clean_member(name):
+    parts = Path(name).parts
+    if '__pycache__' in parts or name.lower().endswith(('.pyc', '.pyo')):
+        raise ValueError(f'Forbidden cache/bytecode member in release: {name}')
+
+
 def build(destination):
     destination=Path(destination).absolute()
     if destination.exists():raise FileExistsError('Release folder already exists; choose a new --output folder.')
     destination.parent.mkdir(parents=True,exist_ok=True)
     files=PROGRAM+QPDF+['README.md','README.txt','requirements.txt','package.json','package-lock.json']
-    files += [str(p.relative_to(ROOT)).replace('\\','/') for p in sorted(ROOT.glob('*.cmd'))]
+    files += LAUNCHERS
     files += DOCS
     if len(files)!=len(set(files)):raise ValueError('Duplicate release member.')
+    for name in files:_assert_clean_member(name)
     with tempfile.TemporaryDirectory(prefix='pdf-release-',dir=destination.parent) as temporary:
         staged=Path(temporary)/'release';staged.mkdir()
         archive_path=staged/'PDF Optimizer.zip'
         with zipfile.ZipFile(archive_path,'x',zipfile.ZIP_DEFLATED,compresslevel=9) as archive:
             for name in files:archive.write(ROOT/name,name)
         skill=staged/'optimize-pdfs'
-        shutil.copytree(ROOT/'skill',skill)
+        shutil.copytree(ROOT/'skill',skill,ignore=CACHE_IGNORE)
         (skill/'scripts').mkdir()
         for name in PROGRAM+QPDF+['requirements.txt']:
             target=skill/'scripts'/name;target.parent.mkdir(parents=True,exist_ok=True)
@@ -62,6 +83,8 @@ def build(destination):
                 if archive.read(name)!=(ROOT/name).read_bytes():raise ValueError(f'ZIP mismatch: {name}')
         for name in PROGRAM+QPDF+['requirements.txt']:
             if (skill/'scripts'/name).read_bytes()!=(ROOT/name).read_bytes():raise ValueError(f'Skill mismatch: {name}')
+        for skill_file in skill.rglob('*'):
+            if skill_file.is_file():_assert_clean_member(str(skill_file.relative_to(skill)).replace('\\','/'))
         (staged/'file-hashes.json').write_text(json.dumps({name:hashlib.sha256((ROOT/name).read_bytes()).hexdigest()
                                                        for name in files},indent=2)+'\n',encoding='utf-8')
         if destination.exists():raise FileExistsError('Release folder appeared during packaging.')

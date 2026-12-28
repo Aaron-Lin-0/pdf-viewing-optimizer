@@ -222,7 +222,23 @@ def _collect_page_images(dirs: list[Path]) -> dict[int, Path]:
     return found
 
 
-def _validate_page_raw_and_rows(entry: dict[str, Any], n: int, *, engine: str) -> None:
+def _read_utf8_text(path: Path, context: str) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValueError(
+            f"Corrupt or unreadable {context} {path}: {exc}. "
+            "Keep the original source and bundle intact; inspect or re-export."
+        ) from exc
+
+
+def _validate_page_raw_and_rows(
+    entry: dict[str, Any],
+    n: int,
+    *,
+    engine: str,
+    source_path: Optional[Path] = None,
+) -> None:
     """Validate raw Markdown SHA-256 and canonical derived rows agreement for a cached page.
 
     Raises ValueError on digest mismatch, malformed rows, or unexplained disagreement.
@@ -231,22 +247,26 @@ def _validate_page_raw_and_rows(entry: dict[str, Any], n: int, *, engine: str) -
     """
     from . import localvault_ocria_benchmark as ocria
 
+    where = f" in {source_path}" if source_path is not None else ""
+    recovery = " Keep the original source and bundle intact; inspect the file or re-run OCR in a new folder."
     raw = entry.get("raw_markdown")
     if raw is not None:
         if not isinstance(raw, str):
-            raise ValueError(f"Cached raw Markdown on page {n} is not text.")
+            raise ValueError(f"Cached raw Markdown on page {n}{where} is not text.{recovery}")
         if "raw_sha256" not in entry:
             entry.setdefault("raw_provenance", "unavailable")
         else:
             expected = entry.get("raw_sha256")
             if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
-                raise ValueError(f"Cached raw Markdown digest mismatch on page {n} (invalid raw_sha256).")
+                raise ValueError(
+                    f"Cached raw Markdown digest mismatch on page {n}{where} (invalid raw_sha256).{recovery}"
+                )
             # Older Windows bundles stored normalized text and a CRLF file hash.
             lf = raw.replace("\r\n", "\n")
             variants = (raw, lf, lf.replace("\n", "\r\n"))
             matched = next((v for v in variants if checks.fingerprint(v) == expected), None)
             if matched is None:
-                raise ValueError(f"Cached raw Markdown digest mismatch on page {n}.")
+                raise ValueError(f"Cached raw Markdown digest mismatch on page {n}{where}.{recovery}")
             entry["raw_markdown"] = matched
             entry["raw_provenance"] = "verified"
             raw = matched
@@ -257,7 +277,7 @@ def _validate_page_raw_and_rows(entry: dict[str, Any], n: int, *, engine: str) -
             isinstance(r, dict) and isinstance(r.get("kind"), str) and isinstance(r.get("value"), str)
             for r in rows
         ):
-            raise ValueError(f"Cached derived rows are malformed on page {n}.")
+            raise ValueError(f"Cached derived rows are malformed on page {n}{where}.{recovery}")
         if raw is not None and not entry.get("digital") and engine != "qwen":
             canonical = ocria.rows_from_markdown(raw)
             if rows != canonical:
@@ -276,8 +296,8 @@ def _validate_page_raw_and_rows(entry: dict[str, Any], n: int, *, engine: str) -
                         entry["warnings"].append(note)
                 else:
                     raise ValueError(
-                        f"Cached derived rows disagree with raw Markdown on page {n}; "
-                        "source and bundle retained untouched."
+                        f"Cached derived rows disagree with raw Markdown on page {n}{where}; "
+                        "source and bundle retained untouched. Inspect the file or re-run OCR in a new folder."
                     )
             else:
                 entry.setdefault("rows_provenance", "verified")
@@ -336,27 +356,60 @@ def _load_review_bundle(folder: Path, *, extra_image_dirs: Optional[list[Path]] 
             ]
             if candidates:
                 chosen = candidates[0]
+                chosen_text: Optional[str] = None
                 expected_sha = entry.get("raw_sha256")
                 if isinstance(expected_sha, str) and re.fullmatch(r"[0-9a-f]{64}", expected_sha):
+                    first_err: Optional[ValueError] = None
                     for cand in candidates:
-                        cand_text = cand.read_text(encoding="utf-8")
+                        try:
+                            cand_text = _read_utf8_text(
+                                cand, f"raw Markdown for page {n} (referenced by {review_path})"
+                            )
+                        except ValueError as exc:
+                            if first_err is None:
+                                first_err = exc
+                            continue
                         lf = cand_text.replace("\r\n", "\n")
                         if any(checks.fingerprint(v) == expected_sha for v in (cand_text, lf, lf.replace("\n", "\r\n"))):
                             chosen = cand
+                            chosen_text = cand_text
                             break
-                entry["raw_markdown"] = chosen.read_text(encoding="utf-8")
+                    if chosen_text is None and first_err is not None:
+                        raise first_err
+                if chosen_text is None:
+                    chosen_text = _read_utf8_text(
+                        chosen, f"raw Markdown for page {n} (referenced by {review_path})"
+                    )
+                entry["raw_markdown"] = chosen_text
         pages[n] = entry
 
     engine = inferred_engine
     if not engine:
         engine = "ocria" if any("raw_markdown" in p for p in pages.values()) else "qwen"
     for n, entry in pages.items():
-        _validate_page_raw_and_rows(entry, n, engine=engine)
+        _validate_page_raw_and_rows(entry, n, engine=engine, source_path=review_path)
 
     outline_raw = report.get("outline") or {}
     if not isinstance(outline_raw, dict):
-        raise ValueError(f"Invalid outline object in {review_path}")
-    outline = {int(k): dict(v) for k, v in outline_raw.items()}
+        raise ValueError(
+            f"Invalid outline object in {review_path}. "
+            "Keep the original bundle intact and inspect or re-export."
+        )
+    outline: dict[int, dict[str, Any]] = {}
+    for k, v in outline_raw.items():
+        try:
+            n = int(k)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"Invalid outline page key {k!r} in {review_path}. "
+                "Keep the original bundle intact and inspect or re-export."
+            ) from exc
+        if n < 1 or not isinstance(v, dict):
+            raise ValueError(
+                f"Invalid outline entry for page {k!r} in {review_path}. "
+                "Keep the original bundle intact and inspect or re-export."
+            )
+        outline[n] = dict(v)
     src_str = report.get("source")
     src_pdf = Path(src_str) if isinstance(src_str, str) and src_str else None
     sha256 = sha_a or sha_b
@@ -427,17 +480,42 @@ def load_cached_source(
         for pdir in page_dirs:
             n = int(pdir.name.split("-")[1])
             entry_file = pdir / "entry.json"
-            entry = json.loads(entry_file.read_text(encoding="utf-8")) if entry_file.is_file() else {}
+            if entry_file.is_file():
+                try:
+                    entry = json.loads(entry_file.read_text(encoding="utf-8"))
+                except (OSError, ValueError, json.JSONDecodeError) as exc:
+                    raise ValueError(
+                        f"Corrupt or unreadable legacy page entry {entry_file}: {exc}. "
+                        "Keep original files intact; inspect the file or re-run OCR in a new folder."
+                    ) from exc
+                if not isinstance(entry, dict):
+                    raise ValueError(
+                        f"Invalid legacy page entry object in {entry_file} (expected JSON object). "
+                        "Keep original files intact; inspect the file or re-run OCR in a new folder."
+                    )
+            else:
+                entry = {}
             raw_file = pdir / "raw.md"
+            book_raw_file = path / "book" / f"source-{n}.md"
+            raw_source: Optional[Path] = None
             if raw_file.is_file():
-                entry["raw_markdown"] = raw_file.read_text(encoding="utf-8")
-            elif (path / "book" / f"source-{n}.md").is_file():
-                entry["raw_markdown"] = (path / "book" / f"source-{n}.md").read_text(encoding="utf-8")
+                raw_source = raw_file
+                entry["raw_markdown"] = _read_utf8_text(raw_file, f"legacy raw Markdown for page {n}")
+            elif book_raw_file.is_file():
+                raw_source = book_raw_file
+                entry["raw_markdown"] = _read_utf8_text(book_raw_file, f"legacy raw Markdown for page {n}")
             entry.setdefault("page", n)
-            entry["warnings"] = list(entry.get("warnings", []))
-            if "rows" not in entry and "raw_markdown" in entry:
-                entry["rows"] = ocria.rows_from_markdown(entry["raw_markdown"])
+            raw_warnings = entry.get("warnings", [])
+            if not isinstance(raw_warnings, list):
+                where = entry_file if entry_file.is_file() else pdir
+                raise ValueError(
+                    f"Invalid warnings field in legacy page entry {where} (expected JSON array). "
+                    "Keep original files intact; inspect the file or re-run OCR in a new folder."
+                )
+            entry["warnings"] = list(raw_warnings)
+            src_label = entry_file if entry_file.is_file() else raw_source
             if "raw_markdown" in entry or "rows" in entry:
+                _validate_page_raw_and_rows(entry, n, engine="ocria", source_path=src_label)
                 pages[n] = entry
         if pages:
             cached = CachedSource(
@@ -820,6 +898,7 @@ def extract_digital_pages(
                     items.append((box[1],figs_api.format_figure_marker(n,box,"Original source detail",
                                   kind="native",figure_id=strip["id"])))
                 print(console.info(f"Digital page {n}: keeping {len(strips)} source strips. Check math and labels."),flush=True)
+            fig_warnings: list[str] = []
             if figure_mode != "markers":
                 for fidx, fdict in enumerate(ordinary, 1):
                     if overlaps_strip(fdict["bbox"]):
@@ -848,7 +927,7 @@ def extract_digital_pages(
                     else:
                         fig_conf = None
                         fig_uncertain = True
-                        warnings.append(
+                        fig_warnings.append(
                             f"Page {n} figure {fidx}: malformed optional confidence ({raw_conf!r}); "
                             "treating as unknown and uncertain."
                         )
@@ -973,7 +1052,7 @@ def extract_digital_pages(
                 "native_bands": strips,
                 "native_body_size": body_size,
                 "native_text": pl_page.extract_text() or "",
-                "warnings": [],
+                "warnings": fig_warnings,
             }
     return pages
 

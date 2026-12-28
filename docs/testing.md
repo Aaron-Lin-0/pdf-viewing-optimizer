@@ -462,6 +462,34 @@ For character and formula comparisons, make a reference file independently of th
 
 This scores raw drafts including withheld pages. Character rates use normalized prose with math, image markers and tables removed. Equation recall counts exact normalized occurrences, with order edits reported separately. Math edit rates count tokens and expression separators. Page-level flag recall is a coarse detection measure. A flag about a different problem on the same page can still count as a hit. Missing denominators yield null metrics. Human assessment is still required for captions, table data, clipped diagrams, ambiguity, cancellations and reading order. The development targets are not measured accuracy claims.
 
+#### Grader schema v3 and additive clarity metrics
+
+`tools/score_notebook_fidelity.py` emits `"schema_version": 3` (with `compatibility.previous_schema_version: 2` and `compatibility.additive_clarity_metrics`). Existing legacy fields remain unchanged for backward compatibility, while the additive fields prevent ambiguous interpretation when inputs contain unsupported tables, missing figure IDs, untyped warnings or reduced rational fractions:
+
+| Metric group | Keys | Meaning |
+| --- | --- | --- |
+| Scorable tables | `scorable_table_recall`, `scorable_table_precision`, `scorable_ordered_table_recall`, `unscorable_table_count`, `unscorable_table_pages` | Excludes HTML tables with unsupported structure (`colspan`/`rowspan`, nested, unclosed or unknown tags). Legacy `table_recall` is retained unchanged and must be gated on `table_evaluation.status` and `unscorable_table_count`. |
+| Figure IDs | `figure_id_recall`, `figure_id_precision`, `missing_figure_ids`, `extra_figure_ids`, `figure_id_mismatch_pages`, per-page `figure_id_status` (`"exact"`, `"mismatch"`, `"not_checked"`) | Reports figure-ID completeness orthogonally; figure-ID mismatches do not downgrade `axes.source_fidelity`. |
+| Strict object flags | `strict_object_flag_recall`, `strict_object_flag_precision`, `strict_object_flag_f1`, `object_flag_untyped_category_warnings` | Requires an explicit matching warning category whenever the reference error specifies one. Legacy `object_flag_*` metrics remain unchanged. |
+| Reduced rational fractions | Per-expression `source_fidelity`, `math_equivalence` | Pure bounded integer fractions that reduce to the same rational value (for example, `\frac{2}{4}` vs `\frac{1}{2}`, or `2/4` vs `1/2`) do not trigger `denominator_grouping_error` or `math_equivalence: "not_equiv"`; they remain `math_equivalence: "unknown"` and `source_fidelity: "error"` (never `exact_literal`). |
+
+Illustrative excerpt (synthetic output shape, not a measured accuracy result):
+
+~~~json
+{
+  "schema_version": 3,
+  "compatibility": { "previous_schema_version": 2 },
+  "scorable_table_recall": 0.0,
+  "unscorable_table_count": 1,
+  "unscorable_table_pages": 1,
+  "missing_figure_ids": 1,
+  "strict_object_flag_recall": 0.0,
+  "object_flag_untyped_category_warnings": 1
+}
+~~~
+
+`tools/score_notebook_fidelity.py` refuses to overwrite an existing `--output` path. These deterministic scoring rules are software evaluation checks, not accuracy claims for real handwriting.
+
 ### Repeating the notebook timing experiment
 
 Use frozen builds, the same runtime, GPU guards, source bytes, page order, model/profile, typography and review rules. The benchmark tools need psutil. Allow one live process tree at a time. Use fresh private destinations. Do not benchmark during an unrelated comparison.
