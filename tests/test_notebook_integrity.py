@@ -112,3 +112,26 @@ class IntegrityTests(unittest.TestCase):
         self.assertTrue(self.red(dest/"notebook.pdf"))
         self.assertIn("1",report["review_flags_by_source_page"])
         self.assertEqual(digest(self.pdf),original)
+
+    def test_archived_sign_compared_in_both_paths(self):
+        for sub in ("","sequential"):
+            folder=self.root/("a"*64)/"ocria"/"profile-123"/("2" if sub else "1")
+            attempt=folder/sub
+            attempt.mkdir(parents=True)
+            def reply(raw,finish):
+                msg=Mock()
+                msg.json.return_value={"choices":[{"finish_reason":finish,"message":{"content":raw}}]}
+                return msg
+            session=Mock()
+            session.post.side_effect=[reply("$$a=1$$","length"),reply("$$a=1$$\n$$b=-2$$","length"),
+                                      reply("$$a=1$$\n$$b=2$$","stop")]
+            with Image.new("RGB",(8,8)) as image:
+                failed=ocr.page_result(session,"mock",image,"prompt",attempt,int(folder.name))
+                self.assertTrue(failed["incomplete"])
+                chosen=ocr.page_result(session,"mock",image,"prompt",attempt,int(folder.name))
+            chosen.update(sequential_fallback=bool(sub),spec_hash="123")
+            ocr.attach_retry_evidence(folder,chosen)
+            self.assertEqual(chosen["retry_disagreements"],["b=-2"])
+            self.assertEqual(chosen["attempt_history"]["source_sha256"],"a"*64)
+            self.assertEqual(len(chosen["attempt_history"]["attempts"]),3)
+            self.assertEqual(session.post.call_count,3)

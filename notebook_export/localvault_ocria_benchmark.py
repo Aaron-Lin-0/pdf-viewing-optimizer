@@ -360,23 +360,35 @@ def idle():
 
 def attach_retry_evidence(folder, entry):
     """Recheck available failed attempts, including older profile directories."""
-    if entry.get("retry_disagreements") or not (entry.get("sequential_fallback") or entry.get("retried")):
-        return
     from .accuracy import retry_omissions
     chosen = raw_file(folder, entry)
-    earlier = []
-    for path in (folder/"raw.md", folder/"retry/raw.md", folder/"sequential/raw.md"):
-        if path == chosen:
-            break
-        if path.is_file() and (path != folder/"retry/raw.md" or entry.get("sequential_fallback")):
-            earlier.append(path.read_text("utf8"))
-    if earlier:
-        missing = retry_omissions(chosen.read_text("utf8"), earlier)
-        if missing:
-            entry["retry_disagreements"] = missing
-            warning = (f"Page {entry['page']}: {len(missing)} earlier formula(s) absent or changed "
-                       "after retry. Check original.")
-            entry.setdefault("warnings", []).append(warning)
+    # Include archived copies even when a new greedy attempt succeeded.
+    # Scope discovery to this page's four known attempt locations.
+    paths = []
+    for directory in (folder, folder/"retry", folder/"sequential", folder/"sequential/retry"):
+        paths.extend(directory.glob("previous-*/raw.md"))
+        current = directory/"raw.md"
+        if current != chosen and current.is_file():
+            paths.append(current)
+    if not paths or not chosen.is_file():
+        return
+    paths.sort(key=lambda p: (p.stat().st_mtime_ns, str(p)))
+    earlier = [p.read_text("utf8") for p in paths]
+    history = [{"path": p.relative_to(folder).as_posix(), "sha256": compute_content_hash(p)}
+               for p in [*paths, chosen]]
+    source_id = folder.parent.parent.parent.name
+    entry["attempt_history"] = {
+        "source_sha256": source_id if re.fullmatch(r"[a-f0-9]{64}", source_id) else None,
+        "profile": entry.get("spec_hash"), "page": entry["page"], "attempts": history,
+    }
+    missing = retry_omissions(chosen.read_text("utf8"), earlier)
+    if missing:
+        previous = entry.get("retry_disagreements", [])
+        entry["retry_disagreements"] = list(dict.fromkeys(previous + missing))
+        warning = (f"Page {entry['page']}: {len(entry['retry_disagreements'])} earlier formula(s) "
+                   "absent or changed after retry. Check original.")
+        if warning not in entry.setdefault("warnings", []):
+            entry["warnings"].append(warning)
             print(console.warn(warning), flush=True)
 
 
