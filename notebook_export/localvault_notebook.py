@@ -1,6 +1,6 @@
 """Compile one PDF (or cached OCR bundle) as a structured localVault notebook."""
 import argparse
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 from collections import Counter
 from dataclasses import dataclass, field
 from functools import partial
@@ -1456,6 +1456,21 @@ def _render_preview_pages(pdf_path: Path, preview_dir: Path, preview_spec: str, 
     return rendered
 
 
+@contextmanager
+def verified_input(source, expected):
+    """Pin the bytes for all readers before publishing any page checkpoint."""
+    with tempfile.TemporaryDirectory(prefix="notebook-source-") as tmp:
+        snapshot = Path(tmp)/"source.pdf"
+        with source.open("rb") as src, snapshot.open("xb") as dest:
+            while block := src.read(1024*1024):
+                config.check_cancelled()
+                dest.write(block)
+        if compute_content_hash(snapshot) != expected:
+            raise RuntimeError("Source changed before extraction. Retry with the original PDF.")
+        check_source_pdf(snapshot)
+        yield snapshot
+
+
 def check_source_pdf(path):
     with pdfium.PdfDocument(path) as doc:
         if pdfium.raw.FPDF_GetSecurityHandlerRevision(doc) != -1:
@@ -1540,6 +1555,7 @@ def _stage_compile_and_publish(
     diag_dir: Path,
     review_extra: dict[str, Any],
     source_check: Optional[tuple[Path, str]] = None,
+    snapshot_path=None,
     accuracy="fast",
     units=None,
     decisions=None,
@@ -1565,14 +1581,14 @@ def _stage_compile_and_publish(
         placement_source = None
         if source_check and (accuracy != "fast" or any(p.get("raw_markdown", "").count("![") >= 2 for p in pages.values())):
             import pymupdf
-            placement_source = readers.enter_context(pymupdf.open(source_check[0]))
+            placement_source = readers.enter_context(pymupdf.open(snapshot_path))
         from .page_rasters import RasterCache
         rasters = None
         if source_check and any("raw_markdown" in p for p in pages.values()):
             rasters = RasterCache.open(config.NOTEBOOK_OUTPUT/".localvault_cache", Path(temp),
                                        source_check[1], doc, readers)
             if rasters and prefetch:
-                rasters.prefetch(readers, source_check, pages, accuracy, page_images)
+                rasters.prefetch(readers, (snapshot_path, source_check[1]), pages, accuracy, page_images)
         tex = build_sources(
             folder,
             title,
@@ -1779,11 +1795,13 @@ def build(
         if any("raw_markdown" in p for p in cached.pages.values()) and not shutil.which("pandoc"):
             raise ValueError("Install Pandoc for Markdown/OCRia notebook export.")
         with ExitStack() as stack:
-            doc = None
+            doc = snapshot = None
             if cached.source_pdf is not None:
-                doc = stack.enter_context(pdfium.PdfDocument(cached.source_pdf))
+                snapshot = stack.enter_context(verified_input(cached.source_pdf, cached.sha256))
+                doc = stack.enter_context(pdfium.PdfDocument(snapshot))
                 doc.init_forms()
             _stage_compile_and_publish(
+                snapshot_path=snapshot,
                 prefetch=prefetch,
                 destination=destination,
                 title=cached.title,
@@ -1901,19 +1919,19 @@ def build(
     if not acquire_run_lock(lock):
         raise RuntimeError(f"Another run is working on {source.name}")
     try:
-        with pdfium.PdfDocument(source) as doc:
+        with verified_input(source, digest) as snapshot, pdfium.PdfDocument(snapshot) as doc:
             doc.init_forms()
             available = range(1, len(doc) + 1)
             numbers = sorted(select_page_numbers(available, page_spec)) if page_spec else list(available)
             if not numbers:
                 raise ValueError("No pages to export")
             if effective_engine == "digital":
-                pages = extract_digital_pages(source, doc, numbers, figure_mode=figure_mode)
+                pages = extract_digital_pages(snapshot, doc, numbers, figure_mode=figure_mode)
                 outline = source_outline(doc, numbers, source.stem)
             elif effective_engine == "ocria":
                 from . import localvault_ocria_benchmark as ocria
 
-                pages = ocria.extract_pages(source, doc, numbers, cache, spec)
+                pages = ocria.extract_pages(snapshot, doc, numbers, cache, spec)
                 if accuracy != "fast":
                     with ExitStack() as regional:
                         endpoint = ocria.regional_readings(doc, pages, cache, spec,
@@ -1928,6 +1946,7 @@ def build(
             config.check_cancelled()
             engine_meta = spec if effective_engine == "ocria" else {"digital": True}
             _stage_compile_and_publish(
+                snapshot_path=snapshot,
                 prefetch=prefetch,
                 destination=destination,
                 title=source.stem,
