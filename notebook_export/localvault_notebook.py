@@ -1445,7 +1445,9 @@ def build_sources(
                 for cmd in ("section", "subsection", "subsubsection"):
                     page_tex = page_tex.replace(f"\\{cmd}{{", f"\\{cmd}*{{")
             if (not resolved_theme.native_defaults and not template_path and resolved_theme.columns == 1
-                    and len(body_tex) == before_marker + 2 and not heading_emitted):
+                    and n != first_page_num and not heading_emitted):
+                # Include review notices and source links inserted after the marker.
+                reserve = 8 + max(0, len(body_tex) - before_marker - 2)
                 # A leading heading's own Needspace can strand the preceding source
                 # marker. Reserve once before it, preserving the heading no-break.
                 lead = re.match(r"\\Needspace\{\d+\\baselineskip\}\s*(?=\\(?:sub)*section\*?\{)", page_tex)
@@ -1453,9 +1455,9 @@ def build_sources(
                     page_tex = page_tex[lead.end():]
                     if re.match(r"[^\n]+\n\s*\\lvfigure(?:width)?\{", page_tex):
                         height = resolved_theme.figure_max_height
-                        body_tex[before_marker] = rf"\Needspace{{\dimexpr{height}+8\baselineskip\relax}}"
+                        body_tex[before_marker] = rf"\Needspace{{\dimexpr{height}+{reserve}\baselineskip\relax}}"
                     else:
-                        body_tex[before_marker] = r"\Needspace{8\baselineskip}"
+                        body_tex[before_marker] = rf"\Needspace{{{reserve}\baselineskip}}"
             body_md.append(page_md)
             body_tex.extend([f"% OCRIA START {n}", page_tex, f"% OCRIA END {n}"])
             continue

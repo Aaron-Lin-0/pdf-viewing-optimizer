@@ -134,6 +134,15 @@ class AccuracyTests(unittest.TestCase):
         self.assertIn("Unverified description: original label",tex)
         self.assertNotIn("assets/source-p3.png",tex)
 
+    @unittest.skipUnless(shutil.which("pandoc"), "Pandoc required")
+    def test_notice_does_not_disable_heading_guard(self):
+        pages = {1: dict(page=1,warnings=[],raw_markdown="Intro"),
+                 2: dict(page=2,warnings=[],raw_markdown="# Example\n\n$$x=1+$$")}
+        tex = nb.build_sources(self.root,"Notes",pages,{1:{"chapter":"Lessons"}})
+        self.assertIn("Review source page 2",tex)
+        self.assertIn(r"\Needspace{9\baselineskip}"+"\n"+r"\sourcemarker{2}",tex)
+        self.assertNotIn(r"\Needspace",tex.split("% OCRIA START 2")[1].split("% OCRIA END")[0])
+
     def test_repetition_math_and_unconfirmed_table(self):
         run = "\n\n".join(["$$a_1 + b_1 = c_1$$", "$$a_2 + b_2 = c_2$$", "$$a_3 + b_3 = c_3$$"])
         self.assertIsNone(accuracy.repeated_span(run))
