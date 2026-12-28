@@ -1274,6 +1274,7 @@ def build_sources(
     md.extend(["## Contents", ""])
     body_md = []
     body_tex = []
+    use_equation_clips = False
     active = {}
     appendix_pages = []
     save_snapshot = partial(_save_deduplicated_source_page, rasters=rasters)
@@ -1540,6 +1541,32 @@ def build_sources(
                                             else "skipped" if expected == [] else "complete" if complete else "incomplete")
                 if audit["regional_status"] == "incomplete":
                     audit["issues"].append("Regional check incomplete.")
+            source_displays = {}
+            if (not skip_verification and placement_source is not None and not entry.get("digital")
+                    and not action and not page_items and not template_path and accuracy != "fidelity-first"):
+                from .native_equations import compare
+                try:
+                    differences = compare(placement_source[n-1],raw)
+                except (RuntimeError, ValueError, OverflowError) as exc:
+                    differences = []
+                    audit["issues"].append(f"Native glyph comparison unavailable: {exc}")
+                if differences:
+                    audit["native_equations"] = differences
+                for item in differences:
+                    path = f"assets/equation-p{n}-{item['display']}.pdf"
+                    audit["issues"].append(f"Display {item['display']}: possible " +
+                        ", ".join(item["risks"]) + ". Original shown. Check the PDF.")
+                    if doc is None or not figs_api.export_pdf_clip(doc,n,item["bbox"],folder/path,padding_norm=(0,0)):
+                        native_fallback = True
+                        continue
+                    item["asset"] = path
+                    source_displays[item["expression"]] = path
+                    use_equation_clips = True
+                    for row in audit["math_review"]:
+                        if row["expression"].strip() == item["expression"]:
+                            row["status"] = "review"
+                            row["source_boxes"] = [item["bbox"]]
+                            row["issues"].append(audit["issues"][-1])
             entry["inspection"] = audit
             if action in ("accept", "edit"):
                 audit["reviewed_equations"] = checks.compare_reference(original, raw)
@@ -1636,6 +1663,7 @@ def build_sources(
                 resolved_figures=resolved_figs if markers else None,
                 figure_widths=figure_widths,
                 layout=not resolved_theme.native_defaults and not template_path,
+                source_displays=source_displays,
             )
             if (expanded and not heading_emitted and n != first_page_num and not template_path
                     and not resolved_theme.native_defaults and resolved_theme.columns == 1
@@ -1654,8 +1682,8 @@ def build_sources(
                 if (leading and not heading_emitted and n != first_page_num and resolved_theme.columns == 1
                         and not template_path):
                     body_tex[before_marker] = rf"\lvnativeguard{{{scale:.4f}}}{{{leading.asset_rel}}}"
-            if (entry.get("native_bands") and action != "edit"
-                    and page_tex.count(r"\lvnativeband{") != sum(f.source == "native-band" for f in resolved_figs)):
+            if ((entry.get("native_bands") or source_displays) and action != "edit"
+                    and page_tex.count(r"\lvnativeband{") != len(source_displays)+sum(f.source == "native-band" for f in resolved_figs)):
                 # A Pandoc literal fallback cannot display a vector clip.
                 snapshot = save_snapshot(folder/"assets", n, doc=doc)
                 audit["presentation"] = "original"
@@ -1822,7 +1850,7 @@ def build_sources(
 \providecommand{\lvnativeband}[2]{\par\smallskip\noindent\makebox[\linewidth][c]{\lvnativeimage{#1}{#2}}\par\smallskip}
 \providecommand{\lvnativeguard}[2]{\begingroup\sbox0{\lvnativeimage{#1}{#2}}%
   \Needspace{\dimexpr\ht0+\dp0+7\baselineskip\relax}\endgroup}
-""" if any(p.get("native_bands") for p in pages.values()) else ""),
+""" if use_equation_clips or any(p.get("native_bands") for p in pages.values()) else ""),
         layout_aware=layout_aware,
     )
 
@@ -2041,7 +2069,7 @@ def _stage_compile_and_publish(
         if advanced and any("raw_markdown" not in p for p in pages.values()):
             raise ValueError("Advanced review requires Markdown pages. Use fast or fast-unverified for legacy structured caches.")
         placement_source = None
-        if not skip_verification and source_check and (advanced or any("![" in p.get("raw_markdown", "") for p in pages.values())):
+        if not skip_verification and source_check:
             import pymupdf
             placement_source = readers.enter_context(pymupdf.open(snapshot_path))
         from .page_rasters import RasterCache

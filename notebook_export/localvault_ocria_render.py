@@ -364,7 +364,7 @@ def _has_bare_script(value: str) -> bool:
     return False
 
 
-def convert(markdown, warnings, *, figure_markers=None, resolved_figures=None, figure_widths=None, layout=False):
+def convert(markdown, warnings, *, figure_markers=None, resolved_figures=None, figure_widths=None, layout=False, source_displays=None):
     """Let Pandoc handle prose and tables. Only insert TeX built by the local math guard."""
     protected = {}
     prefix = "LVNotebookFragment"
@@ -420,6 +420,9 @@ def convert(markdown, warnings, *, figure_markers=None, resolved_figures=None, f
     def math_span(match):
         display = backend.display_math(match)
         value = backend.math_value(match).strip()
+        if display and source_displays and value in source_displays:
+            asset = source_displays[value]
+            return "\n\n"+protect(r"\lvnativeband{1}{"+asset+"}")+"\n\n"
         # Repair only a complete, redundant display wrapper. Keep its inner
         # expression subject to exactly the same allowlist as direct input.
         if display and value.startswith(r"\[") and value.endswith(r"\]") and not re.search(
@@ -493,7 +496,7 @@ def convert(markdown, warnings, *, figure_markers=None, resolved_figures=None, f
 
 
 def render_page(raw, titles, warnings, *, base_level=1, figure_markers=None, resolved_figures=None, figure_widths=None,
-                layout=False):
+                layout=False, source_displays=None):
     cleaned_md = clean(raw, titles, base_level=base_level)
     page_md = render_page_markdown(
         cleaned_md,
@@ -508,12 +511,20 @@ def render_page(raw, titles, warnings, *, base_level=1, figure_markers=None, res
             resolved_figures=resolved_figures,
             figure_widths=figure_widths,
             layout=layout,
+            source_displays=source_displays,
         )
         if not result.strip() and cleaned_md.strip():
             raise ValueError("Empty Pandoc output")
     except (ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         warnings.append(f"Using escaped transcription: {exc}")
         result = literal(cleaned_md)
+    if source_displays:
+        def source_link(m):
+            path = source_displays.get(backend.math_value(m).strip())
+            if not path or not backend.display_math(m):
+                return m[0]
+            return f"![Original equation. Verify notation.]({path})"
+        page_md = backend.MATH.sub(source_link, page_md)
     return page_md, result
 
 

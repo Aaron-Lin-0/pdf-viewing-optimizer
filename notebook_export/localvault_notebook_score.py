@@ -45,7 +45,9 @@ def normalize(value):
       - Drops braces around a single token after _, ^, or unary accent commands
     Does NOT drop signs, dots, accents, \\boxed, coordinate frame marks, or multi-token grouping.
     """
-    tokens = TOKEN.findall(value.replace("−", "-"))
+    # In math only, preserve both the attachment and the number of primes.
+    # Literal token comparison still distinguishes the source spellings.
+    tokens = TOKEN.findall(value.replace("−", "-").replace("′", "'").replace("″", "''"))
     result = []
     for i, token in enumerate(tokens):
         if token in SPACE:

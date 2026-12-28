@@ -1192,6 +1192,24 @@ def _is_clearly_non_equiv(ref_toks, hyp_toks):
     return False
 
 
+def _integral_limits(tokens):
+    """Compare explicit attachments without interpreting variable names or evaluating limits."""
+    found = []
+    for index,token in enumerate(tokens):
+        if token not in (r"\int",r"\iint",r"\iiint",r"\oint"):
+            continue
+        pos=index+1
+        if pos<len(tokens) and tokens[pos] in (r"\limits",r"\nolimits"):
+            pos+=1
+        bounds=[]
+        while pos<len(tokens) and tokens[pos] in ("_","^"):
+            marker=tokens[pos]
+            arg,pos=_extract_brace_arg(tokens,pos+1)
+            bounds.append((marker,arg))
+        found.append(tuple(sorted(bounds,key=lambda x:x[0])))
+    return found
+
+
 def classify_equation_pair(ref_raw, hyp_raw, *, source_is_wrong=None):
     """Classify one reference/hypothesis equation pair across Axes A, B, and C."""
     ref_strict = tokenize_strict(_strip_outer_delims(ref_raw))
@@ -1244,6 +1262,14 @@ def classify_equation_pair(ref_raw, hyp_raw, *, source_is_wrong=None):
             "token_edits": 0,
             "ref_tokens": len(ref_pres),
         }
+
+    # Only label case-only differences when the complete token sequence
+    # agrees otherwise. Never use the folded sequence as an equivalence key.
+    if (ref_unboxed != hyp_unboxed and
+            tuple(t.casefold() for t in ref_unboxed) == tuple(t.casefold() for t in hyp_unboxed)):
+        faults.append("symbol_case_mismatch")
+    if _integral_limits(ref_unboxed) != _integral_limits(hyp_unboxed):
+        faults.append("integral_bounds_mismatch")
 
     # Coordinate frame superscripts on vectors/tensors (distinct from \boxed frames)
     ref_frame_sups = _extract_vector_frame_superscripts(ref_unboxed)
