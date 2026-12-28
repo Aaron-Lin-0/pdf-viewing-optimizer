@@ -1543,19 +1543,28 @@ def build_sources(
                     audit["issues"].append("Regional check incomplete.")
             source_displays = {}
             if (not skip_verification and placement_source is not None and not entry.get("digital")
-                    and not action and not page_items and not template_path and accuracy != "fidelity-first"):
+                    and not action and not template_path and accuracy != "fidelity-first"):
                 from .native_equations import compare
                 try:
                     differences = compare(placement_source[n-1],raw)
                 except (RuntimeError, ValueError, OverflowError) as exc:
                     differences = []
                     audit["issues"].append(f"Native glyph comparison unavailable: {exc}")
+                # An unrelated queue decision must not suppress another
+                # equation's evidence. Keep explicit edits and confirmations.
+                reviewed = {record.get("original_expr") for record in applied_items
+                            if record["applied"] and record["action"] in
+                            ("source_confirm", "accept_suggestion", "edit", "keep_source_clip")}
+                differences = [item for item in differences if item["expression"] not in reviewed]
                 if differences:
                     audit["native_equations"] = differences
                 for item in differences:
                     path = f"assets/equation-p{n}-{item['display']}.pdf"
-                    audit["issues"].append(f"Display {item['display']}: possible " +
-                        ", ".join(item["risks"]) + ". Original shown. Check the PDF.")
+                    reason = ", ".join(item["risks"])
+                    audit["issues"].append(
+                        f"Display {item['display']}: possible transcription difference ({reason}). "
+                        "Compare against the original before accepting."
+                    )
                     if doc is None or not figs_api.export_pdf_clip(doc,n,item["bbox"],folder/path,padding_norm=(0,0)):
                         native_fallback = True
                         continue

@@ -241,12 +241,40 @@ def _radical_contains_equality(expr):
     return False
 
 
+def _inconsistent_trig_cells(value):
+    """Check placement, not orthogonality or sign conventions."""
+    for matrix in re.finditer(r"\\begin\{([bp]?matrix)\}(.*?)\\end\{\1\}", value, re.S):
+        rows = [line.split("&") for line in matrix[2].strip().split(r"\\") if line.strip()]
+        if len(rows) != 3 or any(len(row) != 3 for row in rows):
+            continue
+        cells = {(i,j): re.sub(r"\s+", "", cell).lstrip("+-−")
+                 for i,row in enumerate(rows) for j,cell in enumerate(row)}
+        axes = [i for i in range(3) if cells[i,i] == "1"]
+        if len(axes) != 1 or list(cells.values()).count("0") != 4:
+            continue
+        a,b = [i for i in range(3) if i != axes[0]]
+        cosine = cells[a,a]
+        if not cosine.startswith(r"\cos") or cosine != cells[b,b]:
+            continue
+        sine = r"\sin" + cosine[4:]
+        sites = {pos for pos,content in cells.items() if content == sine}
+        if len(sites) == 2 and sites != {(a,b),(b,a)}:
+            return True
+    return False
+
+
 def notation_risks(text):
     """Review cues only. Never infer a replacement from a physical identity."""
     issues = []
     for i, value in enumerate(equations(text), 1):
         compact = re.sub(r"\s+|&", "", value)
         prefix = f"Equation {i}: "
+        if _inconsistent_trig_cells(value):
+            issues.append(prefix+"check matrix columns. Sine entries are not opposite each other across the diagonal.")
+        lhs, sep, rhs = compact.partition("=")
+        if sep and re.fullmatch(r"\\hat\{[A-Za-z]\}_[A-Za-z]", lhs) and lhs in rhs:
+            if r"\sin" in rhs and r"\cos" in rhs and rhs.count(r"\hat") == 2:
+                issues.append(prefix+"basis label repeated in a trigonometric expansion. Check both frames.")
         if _radical_contains_equality(value):
             issues.append(prefix+"equality inside a square root. Check the radical and its extent against the original.")
         for line in re.split(r"\\\\", compact):

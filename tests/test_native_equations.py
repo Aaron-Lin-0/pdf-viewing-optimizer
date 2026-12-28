@@ -2,6 +2,10 @@
 
 from importlib.util import find_spec
 import unittest
+from pathlib import Path
+import json
+import tempfile
+import shutil
 
 if not all(find_spec(name) for name in ("pymupdf", "pdfplumber", "requests", "httpx", "yaml")):
     raise unittest.SkipTest("Notebook dependencies unavailable")
@@ -61,3 +65,49 @@ class NativeEquations(unittest.TestCase):
         self.assertIn(
             "integral_bounds_mismatch", classify_equation_pair(r"\int_a^b q", r"\int_b^a q")["faults"]
         )
+
+    def test_matrix_placement_and_basis_confusion(self):
+        from notebook_export.accuracy import notation_risks
+
+        clean = r"$$Q=\begin{pmatrix}1&0&0\\0&\cos x&-\sin x\\0&\sin x&\cos x\end{pmatrix}$$"
+        shifted = clean.replace(r"0&\sin x", r"\sin x&0")
+        self.assertFalse(notation_risks(clean))
+        self.assertIn("matrix columns", str(notation_risks(shifted)))
+        self.assertFalse(notation_risks(r"$$\begin{matrix}1&2\\3&4\end{matrix}$$"))
+        good = r"$\hat{u}_i=\hat{b}_j\cos t-\hat{b}_i\sin t$"
+        self.assertFalse(notation_risks(good))
+        self.assertIn("basis label", str(notation_risks(good.replace("{u}", "{b}"))))
+
+    @unittest.skipUnless(shutil.which("xelatex") and shutil.which("pandoc"), "TeX and Pandoc required")
+    def test_raw_kept_and_source_display_only_for_conflict(self):
+        from notebook_export import localvault_notebook as book, config
+        from notebook_export.localvault_utils import compute_content_hash
+        from unittest.mock import patch
+
+        self.line(80, "J=a+b")
+        self.line(135, "Z=u-v")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(config, "NOTEBOOK_OUTPUT", Path(tmp)):
+            root = Path(tmp)
+            source = root / "sample.pdf"
+            self.doc.save(source)
+            digest = compute_content_hash(source)
+            raw = "$$J=A+b$$\n\n$$Z=u-v$$"
+            (root / "review.json").write_text(
+                json.dumps(
+                    dict(
+                        source=str(source),
+                        source_sha256=digest,
+                        engine="ocria",
+                        pages={"1": dict(page=1, raw_markdown=raw)},
+                    )
+                )
+            )
+            for mode in ("fast", "fast-unverified"):
+                dest = root / mode
+                book.build(None, dest, from_cache=root, accuracy=mode)
+                tex = (dest / "notebook.tex").read_text("utf8")
+                self.assertEqual((dest / "source-1.md").read_bytes().decode(), raw)
+                self.assertIn(r"\formula{Z=u-v}", tex)
+                self.assertEqual("equation-p1-1.pdf" in tex, mode == "fast")
+                self.assertEqual(r"\formula{J=A+b}" in tex, mode == "fast-unverified")
+                self.assertEqual(digest, compute_content_hash(source))
