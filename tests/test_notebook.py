@@ -1,6 +1,5 @@
 import json
 from pathlib import Path
-import shutil
 import tempfile
 import unittest
 from importlib.util import find_spec

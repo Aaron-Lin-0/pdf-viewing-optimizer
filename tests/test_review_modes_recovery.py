@@ -1,7 +1,6 @@
 """Synthetic regression tests for legacy derived-row recovery, review queue bulk actions,
 and fast-unverified notebook mode. No private notes, real OCR, network, or GPU.
 """
-from contextlib import closing
 import json
 from pathlib import Path
 import shutil

@@ -61,9 +61,9 @@ def save(path, data):
             os.link(tmp_path, path)
         except FileExistsError:
             raise
-        except OSError:
+        except OSError as exc:
             if path.exists():
-                raise FileExistsError(path)
+                raise FileExistsError(path) from exc
             with path.open("x", encoding="utf8") as stream:
                 stream.write(payload)
     finally:
