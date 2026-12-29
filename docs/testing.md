@@ -374,3 +374,154 @@ pinned renderer using `tools/build_boox_renderer.py` and set `BOOX_NOTES_RENDERE
 to its output before running those tests. GitHub Actions performs the same build.
 The public source pin, patch, source hashes and MIT notice are under
 `vendor/boox-renderer/`. Prebuilt executables and build workspaces stay local.
+
+## Notebook regression checks
+
+Use the development environment plus requirements-notebook.txt, Pandoc, XeLaTeX and the theme fonts. Run these commands from the repository root with a Windows desktop available.
+
+~~~powershell
+$env:PYTHONUTF8 = "1"
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_viewing_copy_gui.py'
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_*notebook*.py'
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_ocria_benchmark.py'
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_*.py'
+~~~
+
+The Windows polish pass ran 50 picker tests (49 passed, one skipped). Full discovery after the cancellation change ran 548 tests (515 passed, 33 skipped). The final glyph, segmentation and GPU-wait changes were covered separately by the focused rerun of 55 notebook tests and 13 OCRia benchmark-module tests, all passing. The dialog test uses a synthetic bundle, mocked file selection and file associations, real worker processes, Pandoc and XeLaTeX. OCRia tests simulate inference. No private PDFs or live inference are required.
+
+The offline boundary fixture used a single generated scan, two tall diagrams, a wide plot and long captions. For the before/after comparison the same input SHA-256 and figure IDs p1-f1 through p1-f3 were retained. The counts below include front matter. There were zero overfull warnings in each run.
+
+| Theme and layout | Display equations | Before | After |
+| --- | ---: | ---: | ---: |
+| times-academic, bounded | 9 | 4 | 4 |
+| times-academic, proportional | 12 | 3 | 3 |
+| times-academic, proportional, two columns | 12 | 2 | 2 |
+| none, proportional | 12 | 5 | 5 |
+
+The bounded case left a heading on page 2 before the fix. Visual inspection confirmed it moved to page 3 with the first figure. Zero warnings alone missed the defect. The styled template now respects the no-break state after headings and source markers and avoids page reservations inside a minipage. Native typography is unchanged. This does not establish OCR accuracy or guarantee that arbitrarily long captions fit a page.
+
+A Windows active-export smoke requested cancellation while staging assets. The original asynchronous interrupt could leave a locked temporary PNG. Cooperative checks between operations returned 130 and left no staged files or published bundle. The regression simulates cancellation during a file write. A separate Digital smoke re-extracted the equation page of the synthetic times-academic output. Rendering mathematical italic Latin through TeX reduced missing-glyph warnings from 36 to zero. The raw extraction still split equations into headings. The affected source page now carries a review flag. Do not infer correct mathematical layout from glyph coverage.
+
+For a later authorized GPU smoke, select one representative PDF. Use the [OCRia plan and export commands](notebooks.md#run-examples) with a short range. Check one-page and multi-page automatic slots, cancel after a checkpoint, wait for the owned server to exit, then rerun with the same range and profile. Confirm checkpoint reuse, compare the original hash and review each transcription, equation, crop and caption against the source. Keep private evidence out of Git.
+
+### Accuracy and review tests
+
+Run the generated checks without a model or handwritten training samples.
+
+~~~powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_notebook_accuracy.py'
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_notebook_score.py'
+~~~
+
+The fixture injects a sign reversal, a missing exponent, a subscript change and a duplicate expression. The expected reference counts distinguish each mutation. The native review test edits a synthetic draft, writes an exclusive decision file and checks the source report is unchanged. The separate render test withholds a numeric table and verifies the reviewed correction in a new bundle. The regional test substitutes a deterministic reader for OCRia, checks which end of the page each band saw, repeats the run without more requests and invalidates the readings on a changed draft. These are software tests. They do not measure performance on real handwriting.
+
+For an independent benchmark, select representative pages before looking at OCR output. Have a human transcribe the source regions in isolation. Mark genuinely ambiguous regions separately, record the number excluded and freeze the reference file before comparing runs. A local file can contain exact checks like these, replacing the placeholder with the SHA-256 of that reference PDF.
+
+~~~json
+{
+  "_source_sha256": "<source digest>",
+  "1": [
+    {"label": "energy", "expected": ["E=mc^2"], "wrong": ["E=mc"]},
+    {"label": "speed", "expected": ["v_1=x-y"], "wrong": ["v_1=x+y", "v_2=x-y"]}
+  ]
+}
+~~~
+
+~~~powershell
+.\.venv\Scripts\python.exe -m notebook_export.localvault_notebook_score exports/draft/review.json --checks references.json --output scores-draft.json
+~~~
+
+Compare strict hits, allowed variants, known wrong and missed expressions on the same held-out references. Report separately how many pages were withheld, how many corrections were human edits and how many diagrams were missing or mislabeled. The scorer identifies withheld draft rows as such. An accepted draft is not independent evidence. For reviewer calibration, label injected errors and untouched controls independently, then count missed defects and false alarms. Do not report an accuracy percentage for a handful of selected examples or assume a regional disagreement identifies which version is correct.
+
+### Engineering checks and full-page references
+
+Run the focused geometry, symbolic and UI checks in a configured notebook environment. The tests build synthetic inputs and use simulated server responses.
+
+~~~powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_engineering_math.py'
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_notebook_evidence.py'
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p 'test_notebook_accuracy.py'
+~~~
+
+For character and formula comparisons, make a reference file independently of the model. Include complete Markdown for each scored page, including dollar-delimited equations, and classify the prose as printed, handwritten or mixed. Consequential-error labels must be independently adjudicated for that draft. Exclude ambiguous pages explicitly.
+
+~~~json
+{
+  "source_sha256": "<digest of reference PDF>",
+  "independently_reviewed": true,
+  "pages": {
+    "1": {"kind": "handwritten", "markdown": "Speed $v_1=x-y$", "consequential_error": true},
+    "2": {"exclude": "unreadable"}
+  }
+}
+~~~
+
+~~~powershell
+.\.venv\Scripts\python.exe tools/score_notebook_fidelity.py exports/draft/review.json references.json --output fidelity.json
+~~~
+
+This scores raw drafts including withheld pages. Character rates use normalized prose with math, image markers and tables removed. Equation recall counts exact normalized occurrences, with order edits reported separately. Math edit rates count tokens and expression separators. Page-level flag recall is a coarse detection measure. A flag about a different problem on the same page can still count as a hit. Missing denominators yield null metrics. Human assessment is still required for captions, table data, clipped diagrams, ambiguity, cancellations and reading order. The development targets are not measured accuracy claims.
+
+#### Grader schema v3 and additive clarity metrics
+
+`tools/score_notebook_fidelity.py` emits `"schema_version": 3` (with `compatibility.previous_schema_version: 2` and `compatibility.additive_clarity_metrics`). Existing legacy fields remain unchanged for backward compatibility, while the additive fields prevent ambiguous interpretation when inputs contain unsupported tables, missing figure IDs, untyped warnings or reduced rational fractions:
+
+| Metric group | Keys | Meaning |
+| --- | --- | --- |
+| Scorable tables | `scorable_table_recall`, `scorable_table_precision`, `scorable_ordered_table_recall`, `unscorable_table_count`, `unscorable_table_pages` | Excludes HTML tables with unsupported structure (`colspan`/`rowspan`, nested, unclosed or unknown tags). Legacy `table_recall` is retained unchanged and must be gated on `table_evaluation.status` and `unscorable_table_count`. |
+| Figure IDs | `figure_id_recall`, `figure_id_precision`, `missing_figure_ids`, `extra_figure_ids`, `figure_id_mismatch_pages`, per-page `figure_id_status` (`"exact"`, `"mismatch"`, `"not_checked"`) | Reports figure-ID completeness orthogonally; figure-ID mismatches do not downgrade `axes.source_fidelity`. |
+| Strict object flags | `strict_object_flag_recall`, `strict_object_flag_precision`, `strict_object_flag_f1`, `object_flag_untyped_category_warnings` | Requires an explicit matching warning category whenever the reference error specifies one. Legacy `object_flag_*` metrics remain unchanged. |
+| Reduced rational fractions | Per-expression `source_fidelity`, `math_equivalence` | Pure bounded integer fractions that reduce to the same rational value (for example, `\frac{2}{4}` vs `\frac{1}{2}`, or `2/4` vs `1/2`) do not trigger `denominator_grouping_error` or `math_equivalence: "not_equiv"`; they remain `math_equivalence: "unknown"` and `source_fidelity: "error"` (never `exact_literal`). |
+
+Illustrative excerpt (synthetic output shape, not a measured accuracy result):
+
+~~~json
+{
+  "schema_version": 3,
+  "compatibility": { "previous_schema_version": 2 },
+  "scorable_table_recall": 0.0,
+  "unscorable_table_count": 1,
+  "unscorable_table_pages": 1,
+  "missing_figure_ids": 1,
+  "strict_object_flag_recall": 0.0,
+  "object_flag_untyped_category_warnings": 1
+}
+~~~
+
+`tools/score_notebook_fidelity.py` refuses to overwrite an existing `--output` path. These deterministic scoring rules are software evaluation checks, not accuracy claims for real handwriting.
+
+### Repeating the notebook timing experiment
+
+Use frozen builds, the same runtime, GPU guards, source bytes, page order, model/profile, typography and review rules. The benchmark tools need psutil. Allow one live process tree at a time. Use fresh private destinations. Do not benchmark during an unrelated comparison.
+
+~~~powershell
+.\.venv\Scripts\python.exe tools/benchmark_notebook.py $source --pages $selection --build $baselineBuild --output $baseline --pairs 2
+.\.venv\Scripts\python.exe tools/benchmark_notebook.py $source --pages $selection --build $candidateBuild --output $candidate --pairs 2
+.\.venv\Scripts\python.exe tools/compare_notebook_trials.py $baseline $candidate $comparison
+.\.venv\Scripts\python.exe tools/replay_notebook_trials.py $source $baseline $candidate $candidateBuild $replays
+~~~
+
+Cold means a new notebook cache and a new process. It does not mean a reboot or flushed filesystem cache. Warm starts a new process, retains model identity checks and requires zero new model requests. The paired replay additionally freezes the exact baseline OCR readings. The driver records durable stage events, model timings, process I/O, memory samples and GPU observations. The wall timer includes process startup, model and source checks, inference or reuse, all notebook generation and publication. The independent evidence comparison after the process exits is outside the timer. Stage durations are inclusive. Concurrent decode and prefill durations must not be added to wall time. Process I/O and page faults are sampled proxies, not physical SSD writes or hard page faults. Checkpoint data are private. Place a file named cancel in a run root to request a cooperative stop.
+
+Two Windows five-page trials per arm showed that repeated image embedding during contents convergence was avoidable. With the matching TeX driver the implementation emits XDV until contents and references converge, then invokes the lossless PDF driver once. The competing builds used the same checker for timing. Source layers can be reused after verifying the source and snapshot digests, generator version, geometry inputs and stored file hashes. A missing or invalid entry is regenerated. Cached output PDFs are never substituted for an export.
+
+| Measurement | Original | Updated |
+| --- | ---: | ---: |
+| Fresh OCR, seconds | 241.24 / 238.38 | 192.09 / 189.03 |
+| Own warm cache, seconds | 78.66 / 78.89 | 25.90 / 25.95 |
+| Identical OCR replay, seconds | 78.66 / 78.89 | 25.77 / 26.32 |
+| Mean cold compilation, seconds | 44.71 | 7.57 |
+| Mean cold regional pass, seconds | 84.61 | 81.21 |
+| Mean cold focused pass, seconds | 25.80 | 20.78 |
+
+The live drafts varied across runs even before optimization. Report the observed 1.26× cold wall ratio as a timing observation only. Both fixed-reading comparisons matched raw transcripts, formula records, coverage, figures and captions, TeX, Markdown, all output page renders at 108 DPI, and the contents of 113 and 112 evidence files respectively. The corresponding median ratio was 3.02×. These are two pairs on one difficult sample. The later UI and reporting changes were checked separately. No general throughput bound or accuracy percentage follows from them.
+
+Model work still dominates cold runs. The candidate's two-slot whole-page pass averaged 49.8 seconds. Further concurrency can alter decoding, consume more memory and complicate retry behavior. Avoid dropping crop passes, reducing resolution, relaxing checks or presenting a cached run as a fresh speedup. More representative independent references are needed before changing recognition behavior. Keep test results and trial logs private.
+
+### Release gate for unseen source pages
+
+Before viewing any draft, freeze the input digest, source positions and reference crops, expected complete expressions, any known ambiguities and a separate inventory of material content. Identify prior exposure, including pages in pre-existing caches. Report previously processed pages as regression evidence separately. Freeze the scorer and avoid adding variants after reading the draft. A complete-expression miss can include casing, boxing or multiple equations grouped into one display. Inspect material errors separately.
+
+Test one live local run through the GUI, interrupt after a completed page, and verify server cleanup and reuse of every valid checkpoint. Rebuild the same readings offline before and after any fixes. Check raw hashes, identifiers and captions, displayed coordinates, output anchors and original-page fallbacks. Compare widened raster crops against the original displayed pixels. Synthetic tests cover manual, vector and ambiguous exclusions, narrow and blank gaps, intervening prose, and scalar first and second partial derivative order and sign. A successful render with no compiler warnings does not clear the fidelity gate. Require independent adjudication on new pages before unattended use.
+
+For offline figure validation, compare the paired crops against the displayed source pixels, check intermediate handwriting on the shared view, and inspect the numbered caption with its image. Check the page source target and appendix return link in the rendered PDF. Report generated descriptions separately from OCR-transcribed source captions. For a stratified audit, freeze the random seed, prior exclusion set, sample membership, review targets and source hashes before reading raw OCR. Report materially wrong unflagged pages separately from warning burden. Do not extrapolate a document-level error rate or report a post-fix check on the same pages as a new holdout.

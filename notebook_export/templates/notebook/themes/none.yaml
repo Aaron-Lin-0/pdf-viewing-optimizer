@@ -1,0 +1,8 @@
+name: none
+description: Standard LaTeX report class defaults, without preset typography or decoration.
+native_defaults: true
+font_size: 10
+heading_family: serif
+figure_frame: false
+figure_max_width: '\linewidth'
+figure_max_height: '0.65\textheight'

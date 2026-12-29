@@ -11,9 +11,8 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
-from navigation import navigation_fingerprint, reader_for, validate_input
-
 try:
+    from navigation import navigation_fingerprint, reader_for, validate_input
     from pypdf import PdfWriter
 except ImportError as exc:
     raise SystemExit(

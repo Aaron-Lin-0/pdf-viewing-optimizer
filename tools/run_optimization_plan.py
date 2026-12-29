@@ -104,17 +104,43 @@ def check_status(checks):
     return 'function-pass' if states == {'pass'} else 'unproven'
 
 
+def _atomic_write(path, content):
+    import os
+    import tempfile
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            stream.write(content)
+            stream.flush()
+            try:
+                os.fsync(stream.fileno())
+            except OSError:
+                pass
+        Path(tmp_name).replace(path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def write_report(directory, state):
-    (directory/'result.json').write_text(json.dumps(state, indent=2), encoding='utf-8')
+    _atomic_write(directory/'result.json', json.dumps(state, indent=2))
     lines = ['# Companion execution report', '', f"Status: **{state['status']}**", '',
              'Final fallback: **original source snapshot**.', '',
              '| Candidate | Status | Bytes | Reason |', '| --- | --- | ---: | --- |']
     for row in state['candidates']:
         lines.append(f"| {row['id']} | {row['status']} | {row.get('bytes', '')} | {row.get('reason', '')} |")
-    (directory/'report.md').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    _atomic_write(directory/'report.md', '\n'.join(lines) + '\n')
 
 
 def validate_completed_result(directory, state, digest, selected):
+    if not isinstance(state, dict) or state.get('schema') != 1 or state.get('source_sha256') != digest:
+        raise RuntimeError('Completed result schema or source identity mismatch; refusing resume.')
     snapshot=directory/'source.pdf'
     if not snapshot.is_file() or filehash(snapshot)!=digest:
         raise RuntimeError('Completed source snapshot is missing or changed; refusing resume.')
@@ -146,12 +172,20 @@ def execute(args):
     if resume:
         if not directory.is_dir():
             raise FileNotFoundError('Resume output directory does not exist.')
-        saved = json.loads((directory/'context.json').read_text(encoding='utf-8'))
+        try:
+            saved = json.loads((directory/'context.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            raise ValueError(f'Corrupt or unreadable resume context.json: {exc}') from exc
         if saved != run_context:
             raise ValueError('Resume context does not match source, plan, tools, budgets and runner.')
         final = directory/'result.json'
         if final.is_file():
-            state = json.loads(final.read_text(encoding='utf-8'))
+            try:
+                state = json.loads(final.read_text(encoding='utf-8'))
+            except (OSError, ValueError, json.JSONDecodeError) as exc:
+                raise RuntimeError(f'Corrupt or torn result.json; refusing resume: {exc}') from exc
+            if not isinstance(state, dict):
+                raise RuntimeError('Corrupt result.json (expected object); refusing resume.')
             if state.get('status') == 'complete':
                 validate_completed_result(directory,state,digest,selected)
                 return state

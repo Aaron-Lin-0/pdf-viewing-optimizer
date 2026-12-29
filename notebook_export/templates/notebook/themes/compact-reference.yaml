@@ -1,0 +1,59 @@
+name: compact-reference
+description: Dense study reference in Termes with full mathematical type and compact
+  spacing.
+paper: letterpaper
+margin: 0.55in
+margin_top: null
+margin_bottom: null
+margin_left: null
+margin_right: null
+headheight: 28pt
+headsep: 10pt
+footskip: 20pt
+font_size: 9.5
+line_spread: 1.03
+main_font: texgyretermes-regular.otf
+sans_font: SourceSans3-Regular.otf
+mono_font: JetBrainsMono-Regular.otf
+ragged_right: false
+parindent: 0pt
+parskip: 2pt
+abovedisplayskip: 4pt
+belowdisplayskip: 4pt
+formula_vspace: 4pt
+list_tight: true
+list_itemsep: 1pt
+list_topsep: 2pt
+columns: 1
+column_sep: 16pt
+chapter_clearpage: false
+chapter_style: banner
+section_needspace: 5\baselineskip
+subsection_needspace: 4\baselineskip
+subsubsection_needspace: 3\baselineskip
+section_before_skip: 8pt plus 2pt minus 1pt
+section_after_skip: 3pt plus 1pt
+subsection_before_skip: 5.5pt plus 1.5pt minus 1pt
+subsection_after_skip: 2pt plus 1pt
+toc: true
+toc_clearpage: false
+toc_depth: 2
+secnum_depth: 2
+running_headers: true
+header_rule_width: 0.25pt
+figure_max_width: 0.72\linewidth
+figure_max_height: 0.30\textheight
+figure_vspace: 4pt
+figure_frame: false
+table_vspace: 4pt
+table_array_stretch: 1.06
+source_marker_style: inline
+accent_color: 1B365D
+ink_color: 1A242F
+muted_color: 52606D
+rule_color: CBD5E1
+badge_bg_color: F1F5F9
+warn_bg_color: FEF3C7
+warn_border_color: B45309
+math_style: TeX
+math_font: texgyretermes-math.otf

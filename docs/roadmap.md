@@ -24,6 +24,8 @@ the implementation plans and history. The [design](design.md) governs
 production acceptance, and the [comparison guide](comparison.md) governs the
 separate research runner.
 
+**Independent opt-in notebook work.** [Study transcription](notebooks.md#engineering-checks) stays outside viewing-copy acceptance and beta counts. The local workflow includes bounded engineering checks, high-resolution regional and focused passes, graphic and ink coverage, separate evidence layers, equation previews, per-page decisions and optional local examples. Never enable personalization by default. The opt-in second model can agree with a wrong reading. Keep human review and source fallbacks. [Validation](testing.md#notebook-regression-checks) separates reference-based quality from rendering time. The [unseen-page release gate](testing.md#release-gate-for-unseen-source-pages) remains open. Partial derivative checks and context preservation caught real issues, but missing relations, grouping, unsupported notation and ambiguous crops still require human review. Prioritize independently adjudicated references and new held-out pages before expanding automated acceptance. Validate candidate performance changes against fixed readings before treating output differences as optimizations.
+
 1. **Qualify the Windows beta.** Bitmap is the first choice for supported PDFs
    primarily read at normal zoom. Direct is the default when fidelity and
    interactive features must survive. Exercise setup, review, cancel, run and

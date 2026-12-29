@@ -6,6 +6,8 @@ Supports vector, bitmap/scanned and mixed PDFs. BOOX handwriting has dedicated o
 
 Original files and existing output/report files are never overwritten. No personal PDFs are included in this repository; tests generate their own fixtures.
 
+For editable study notes, choose **LaTeX notebook…** (Alt+N), check **Plan only**, then **Export notebook**. For the CLI run `Create LaTeX Notebook.cmd` with a PDF and options. This separate [optional notebook workflow](docs/notebooks.md) reflows text and figures. Check every transcription against the original. Viewing-copy verification does not apply. Use **Compare…** to review against the original. [Fidelity-first](docs/notebooks.md#accuracy-and-review) keeps original page images until you explicitly approve or correct a draft. No handwriting database is required. Preview optional dense-page review windows with `--accuracy thorough --adaptive-regions --plan` in the notebook CLI. For equation, units and crop checks, select **thorough** and open [Compare → Equations](docs/notebooks.md#engineering-checks). For offline comparison against separately prepared human references (no OCR), run `tools/score_notebook_fidelity.py` as documented in [docs/testing.md](docs/testing.md#grader-schema-v3-and-additive-clarity-metrics).
+
 ## Start here on Windows
 
 1. Download the Windows ZIP from [GitHub Releases](https://github.com/Aaron-Lin-0/pdf-viewing-optimizer/releases) and choose **Extract All**. Use the README in the extracted ZIP for that release's controls and options.
@@ -188,7 +190,7 @@ concurrently, capped by the reviewed worker count. It can reduce generation time
 large files but raises simultaneous RAM and disk traffic; dependent packing,
 verification, timing, documents and publication remain ordered.
 The progress bar shows the whole batch and advances through stages and reported
-page checks. The percentage is approximate and reaches 100% when the batch finishes.
+page checks. The bar estimates work within each file.
 The completed-file count is exact. The status line shows the active filename and
 stage. The activity log follows new entries when you are at the bottom and
 stays put while you read or select earlier text.

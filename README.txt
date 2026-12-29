@@ -239,7 +239,9 @@ directories are needed for image/font decoding. The harness stops on parsing
 errors instead of accepting a comparison of two incomplete/blank renderings.
 
 See docs/validation.md for the dated compatibility audit and measurements.
-See docs/testing.md for generated fixtures and test commands in a Git checkout.
+See docs/testing.md for generated fixtures and test commands in a Git checkout
+(including the offline reference grader tools/score_notebook_fidelity.py, which
+does not run OCR or certify real-world accuracy).
 Historical benchmark files used different
 measurement/cache behavior; do not compare their drawing timings to the new harness.
 No tested sample proves behavior in every renderer, zoom, print setting or browser

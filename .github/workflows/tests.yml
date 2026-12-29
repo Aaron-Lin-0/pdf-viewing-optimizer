@@ -15,7 +15,12 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-      - run: python -m pip install -r requirements-comparison.txt
+      - run: python -m pip install -r requirements-comparison.txt -r requirements-notebook.txt
+      - name: Install Pandoc for notebook conversion tests
+        run: |
+          choco install pandoc --yes --no-progress
+          "$env:ProgramFiles\Pandoc" >> $env:GITHUB_PATH
+      - run: pandoc --version
       - run: npm ci
       - run: python -m ruff check .
       - name: Build pinned optional BOOX renderer
