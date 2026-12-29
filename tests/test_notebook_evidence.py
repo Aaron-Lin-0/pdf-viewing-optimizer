@@ -223,7 +223,9 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             evaluate(draft,reference)
 
-    def test_optional_verifier_does_not_run_offline(self):
+    # Exercise provider validation independently of the local TeX installation.
+    @patch("shutil.which", return_value="xelatex")
+    def test_optional_verifier_does_not_run_offline(self, _which):
         from notebook_export.localvault_notebook import build
         with patch.object(ocr,"server",side_effect=AssertionError("inference")):
             with self.assertRaisesRegex(ValueError, "live OCRia"):

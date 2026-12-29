@@ -501,6 +501,7 @@ class AccuracyTests(unittest.TestCase):
                     r"$$\sum_{j=1}^k F_j$$", r"$$x_a=x_b+P$$"]:
             self.assertFalse(accuracy.notation_risks(raw))
 
+    @unittest.skipUnless(shutil.which("pandoc"), "Pandoc required")
     def test_failed_and_disputed_drafts_keep_source(self):
         raws = ["$$a=b$$\n\nLast equation $z=", "$$F=ma$$",
                 "\x60\x60\x60mermaid\ngraph LR\nA --> B\n\x60\x60\x60"]

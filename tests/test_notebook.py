@@ -151,7 +151,9 @@ class NotebookTests(unittest.TestCase):
         self.assertIsNone(vision.latex("math", r"\input{secret}"))
         self.assertIsNotNone(vision.latex("math", r"\begin{cases}x&y\\a&b\end{cases}"))
 
-    def test_live_qwen_and_injected_model_rejected(self):
+    # Exercise provider validation independently of the local TeX installation.
+    @patch("shutil.which", return_value="xelatex")
+    def test_live_qwen_and_injected_model_rejected(self, _which):
         destination = self.root / "book"
         with self.assertRaisesRegex(ValueError, "only digital PDF or OCRia"):
             nb.build(self.source, destination, engine="qwen")

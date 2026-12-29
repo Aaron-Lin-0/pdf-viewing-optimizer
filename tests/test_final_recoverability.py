@@ -58,7 +58,7 @@ class ReviewAndLegacyRecoverabilityTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve()
 
     def test_review_bundle_corrupt_source_md_reports_paths_and_guidance(self):
         bundle = self.root / "bundle"

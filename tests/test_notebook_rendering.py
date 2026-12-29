@@ -393,9 +393,13 @@ class NotebookRenderingTests(unittest.TestCase):
         self.assertIn(r"\texorpdfstring{\(\Delta S = 0\)}{Delta S = 0}", guarded)
         body = r"Normal math \(\Delta S = 0\)"
         self.assertEqual(renderer._bookmark_safe_heading_math(body), body)
+
+    @unittest.skipUnless(shutil.which("pandoc"), "Pandoc required")
+    def test_pandoc_heading_math_is_bookmark_safe(self):
         tex = renderer.convert(r"## Isentropic gas ($\Delta S = 0$)", [])
         self.assertIn(r"\texorpdfstring{\(\Delta S = 0\)}{Delta S = 0}", tex)
 
+    @unittest.skipUnless(shutil.which("pandoc"), "Pandoc required")
     def test_pair_keeps_parallel_labels_and_rejects_intervening_content(self):
         figs = [figures.ResolvedFigure(f"p1-f{i}", 1, f"chart {i}", "drawing",
                                        (x, 100, x+250, 220), f"assets/{i}.png", "png_crop", .8, False)
