@@ -198,6 +198,31 @@ class NotebookRenderingTests(unittest.TestCase):
         self.assertEqual(sum(t.count("Back to source page") for t in labels), 3)
         self.assertTrue(any("Back to source page 1" in t and "Back to source page 2" in t for t in labels))
 
+    def test_header_defaults_and_warning_scope(self):
+        from notebook_export import localvault_notebook_themes as themes
+        for name in themes.BUILTIN_THEMES:
+            theme = themes.load_theme(name)
+            if not theme.native_defaults:
+                self.assertEqual(theme.headheight, "28pt")
+        self.assertIsNone(nb._header_warning("Package unicode-math Warning: mathtools"))
+        warning = "Package fancyhdr Warning: \\headheight is too small (12.0pt):\n"
+        log = "".join(warning+f"(fancyhdr)       Make it at least {h}pt, for example:\n"
+                      for h in ("9.9", "27.45", "19.0"))
+        self.assertIn("27.45pt", nb._header_warning(log))
+
+    @unittest.skipUnless(shutil.which("xelatex"), "XeLaTeX required")
+    def test_custom_header_warning_survives_compilation(self):
+        from notebook_export import localvault_notebook_themes as themes
+        theme = themes.load_theme("textbook", overrides={"headheight":"5pt", "font_size":13})
+        tex = themes.render_document_tex(theme, title="Engineering", body_tex=(
+            r"\chapter{Examples}First\newpage\section{A tall heading}Second\newpage Third"))
+        self.assertIn("headheight=5pt", tex)
+        warnings = []
+        nb.compile_book(self.root, tex, warnings)
+        headers = [w for w in warnings if "headheight" in w]
+        self.assertEqual(len(headers), 1)
+        self.assertIn("at least", headers[0])
+
     def test_selectable_font_presets(self):
         from notebook_export import localvault_notebook_themes as themes
         self.assertEqual(set(themes.BUILTIN_THEMES), {

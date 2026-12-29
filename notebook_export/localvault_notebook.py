@@ -1864,6 +1864,16 @@ def build_sources(
     )
 
 
+def _header_warning(log):
+    """Report the tallest requirement once, without confusing other package notices with overflow."""
+    prefix = r"Package fancyhdr Warning: \headheight is too small"
+    if prefix not in log:
+        return None
+    heights = re.findall(r"\(fancyhdr\)\s+Make it at least ([0-9]+(?:\.[0-9]+)?)pt", log)
+    advice = f" Set headheight to at least {max(heights, key=float)}pt." if heights else ""
+    return "Running header exceeds the configured headheight." + advice + " See notebook.log."
+
+
 def compile_book(folder, tex, warnings):
     """Run until printed contents and PDF bookmarks stop changing."""
     lines = tex.splitlines()
@@ -1920,6 +1930,10 @@ def compile_book(folder, tex, warnings):
                     raise ValueError("XDV conversion failed: "+converted.stdout.decode("utf8","replace")[-1200:])
                 (folder/"notebook.xdv").unlink(missing_ok=True)
             warnings.extend(s for s in log.splitlines() if s.startswith(("Overfull ", "Missing character:")))
+            header = _header_warning(log)
+            if header:
+                warnings.append(header)
+                print(console.warn(header), flush=True)
             with pdfium.PdfDocument(folder / "notebook.pdf") as result_pdf:
                 if not list(result_pdf.get_toc()):
                     raise ValueError("Missing PDF bookmarks")

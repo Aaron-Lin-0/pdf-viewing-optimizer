@@ -2,6 +2,14 @@
 
 This opt-in study derivative can omit, reorder or misread content and loses original geometry and interactive features. Keep the original. Review every page. No viewing-copy verification applies. Use trusted PDFs, caches and templates only. XeLaTeX runs with shell escape disabled, but TeX is not sandboxed.
 
+## Release notes for the notebook workflow
+
+- Create editable study drafts from native text or local OCRia, or retypeset a saved bundle without inference. The viewing-copy defaults are unchanged.
+- Compare the original, source clips and draft together. Review individual equations, keep source evidence for uncertain content, and save source-bound corrections in a new file.
+- Styled presets reserve 28 pt for running headers. Custom values still apply. If a tall heading exceeds the available space, the export log and `review.json` report a layout warning separately from page review flags. Use the suggested `headheight` in your theme YAML and retypeset into a fresh folder. Native LaTeX uses its existing report-class layout.
+
+**Check every equation against the original, even on pages with no flags.** A successful build, a retained source clip or agreement between readings cannot establish transcription accuracy.
+
 ## Windows quick start
 
 1. Open **Create Viewing Copies.cmd** and choose **LaTeX notebook…** (Alt+N). The main window's verification checkbox applies only to viewing copies. It starts checked for **Skip verification**.
